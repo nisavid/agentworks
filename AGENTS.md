@@ -88,10 +88,11 @@ where the harnesses differ, checking `docs/harness-capabilities.md` before
 making harness-specific claims. Test each part in its own harness, and against
 the same cases wherever parts share a contract. Have an agent in each reached
 harness review the change independently; evidence or review from one harness
-does not stand in for another. Follow `docs/story-closeout.md` and the
-governing review policy for review depth, sequencing, and completion. When a
-harness is deferred or unsupported, state which and why in the spec and pull
-request, track what remains, and never claim coverage for an omitted harness.
+does not stand in for another. Follow `docs/story-closeout.md`,
+`## Commit and PR Policy`, and any review policy active in the session for
+review depth, sequencing, and completion. When a harness is deferred or
+unsupported, state which and why in the spec and pull request, track what
+remains, and never claim coverage for an omitted harness.
 
 ## Agent skills
 
