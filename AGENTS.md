@@ -74,6 +74,25 @@ Smiths creating or modifying Agent Equipment should start with:
 - `examples/` for annotated Forge Examples.
 - `specs/` for Equipment Blueprints.
 
+## Cross-Harness Work
+
+A concern is cross-harness when it spans more than one agent harness: a rule,
+skill, tool binding, shared behavior, or anything built to implement or enforce
+one, such as a hook. Work on it covers every harness it reaches across spec,
+architecture, design, implementation, tests, review, deployment, and regression
+coverage. A change that starts in one harness's part settles what it means for
+the others before it ships.
+
+Keep one source for what the harnesses share, and let their parts differ only
+where the harnesses differ, checking `docs/harness-capabilities.md` before
+making harness-specific claims. Test each part in its own harness, and against
+the same cases wherever parts share a contract. Have an agent in each reached
+harness review the change independently; evidence or review from one harness
+does not stand in for another. Follow `docs/story-closeout.md` and the
+governing review policy for review depth, sequencing, and completion. When a
+harness is deferred or unsupported, state which and why in the spec and pull
+request, track what remains, and never claim coverage for an omitted harness.
+
 ## Agent skills
 
 ### Issue tracker
