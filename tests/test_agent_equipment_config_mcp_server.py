@@ -415,3 +415,69 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
             self.assertNotIn("isError", apply_result)
             self.assertTrue(apply_result["structuredContent"]["result"]["applied"])
             self.assertTrue(destination.exists())
+
+    def test_server_survives_oversized_hex_toml_schema_fragment(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            huge_hex_default = root / "huge_hex_default.toml"
+            huge_hex_default.write_text(
+                textwrap.dedent(
+                    f"""
+                    schema_version = "agentworks.config.schema-fragment.v1"
+                    namespace = "huge_hex_stdio"
+                    version = 1
+
+                    [fields.limit]
+                    type = "integer"
+                    default = 0x{"f" * 4000}
+                    """
+                ).lstrip(),
+                encoding="utf-8",
+            )
+            huge_hex_version = root / "huge_hex_version.toml"
+            huge_hex_version.write_text(
+                textwrap.dedent(
+                    f"""
+                    schema_version = "agentworks.config.schema-fragment.v1"
+                    namespace = "huge_hex_ver_stdio"
+                    version = 0x{"f" * 4000}
+
+                    [fields.mode]
+                    type = "string"
+                    """
+                ).lstrip(),
+                encoding="utf-8",
+            )
+
+            responses, stderr, returncode = self.run_server(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.resolve",
+                            "arguments": {"fragment_paths": [str(huge_hex_default)]},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.resolve",
+                            "arguments": {"fragment_paths": [str(huge_hex_version)]},
+                        },
+                    },
+                    {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
+                ]
+            )
+
+        self.assertEqual(returncode, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertEqual(len(responses), 3)
+        for idx in (0, 1):
+            result = responses[idx]["result"]
+            self.assertTrue(result["isError"])
+            self.assertIn("schema fragment validation failed: invalid schema fragment", result["content"][0]["text"])
+        self.assertIn("tools", responses[2]["result"])

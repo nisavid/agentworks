@@ -1699,6 +1699,70 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
             self.assertTrue(mcp_res["isError"])
             self.assertIn(agent_equipment_config.MCP_FRAGMENT_LOAD_ERROR, mcp_res["content"][0]["text"])
 
+    def test_rejects_oversized_decimal_and_hex_toml_integers(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            huge_decimal_toml = self.write_file(
+                root,
+                "huge_decimal.toml",
+                f"""
+                schema_version = "agentworks.config.schema-fragment.v1"
+                namespace = "huge_toml_dec"
+                version = 1
+
+                [fields.limit]
+                type = "integer"
+                default = {'9' * 5000}
+                """,
+            )
+            huge_hex_default_toml = self.write_file(
+                root,
+                "huge_hex_default.toml",
+                f"""
+                schema_version = "agentworks.config.schema-fragment.v1"
+                namespace = "huge_toml_hex_default"
+                version = 1
+
+                [fields.limit]
+                type = "integer"
+                default = 0x{'f' * 4000}
+                """,
+            )
+            huge_hex_version_toml = self.write_file(
+                root,
+                "huge_hex_version.toml",
+                f"""
+                schema_version = "agentworks.config.schema-fragment.v1"
+                namespace = "huge_toml_hex_version"
+                version = 0x{'f' * 4000}
+
+                [fields.mode]
+                type = "string"
+                """,
+            )
+            cases = [
+                ("toml_decimal_5000", huge_decimal_toml, "invalid TOML schema fragment"),
+                ("toml_hex_default_4000", huge_hex_default_toml, "integer exceeds maximum digit limit"),
+                ("toml_hex_version_4000", huge_hex_version_toml, "integer exceeds maximum digit limit"),
+            ]
+            for label, path, expected_msg in cases:
+                with self.subTest(case=label):
+                    with self.assertRaisesRegex(agent_equipment_config.ConfigError, expected_msg):
+                        agent_equipment_config.load_schema_fragment(path)
+
+                    code, _payload, err = self.run_cli_json(
+                        ["config", "resolve", "--schema-fragment", str(path)]
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertIn(expected_msg, err)
+
+                    mcp_res = agent_equipment_config.call_mcp_tool(
+                        "config.resolve",
+                        {"fragment_paths": [str(path)]},
+                    )
+                    self.assertTrue(mcp_res["isError"])
+                    self.assertIn(agent_equipment_config.MCP_FRAGMENT_LOAD_ERROR, mcp_res["content"][0]["text"])
+
     def test_rejects_migration_rename_chains(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

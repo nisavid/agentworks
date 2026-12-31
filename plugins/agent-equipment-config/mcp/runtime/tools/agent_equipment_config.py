@@ -280,12 +280,20 @@ def json_value_equals(left: Any, right: Any) -> bool:
     return type(left) is type(right) and left == right
 
 
+def check_json_integer_bounds(value: int, label: str) -> None:
+    try:
+        str(value)
+    except ValueError as exc:
+        raise ConfigError(f"{label}: integer exceeds maximum digit limit") from exc
+
+
 def check_json_value_bounds(value: Any, label: str, *, depth: int = 0) -> None:
     if depth > MAX_SCHEMA_FRAGMENT_VALUE_DEPTH:
         raise ConfigError(f"{label}: value exceeds maximum nesting depth of {MAX_SCHEMA_FRAGMENT_VALUE_DEPTH}")
     if value is None or isinstance(value, (str, bool)):
         return
     if isinstance(value, int):
+        check_json_integer_bounds(value, label)
         return
     if isinstance(value, float):
         if not math.isfinite(value):
@@ -507,6 +515,8 @@ def parse_schema_fragment_text(path: Path, suffix: str, text: str) -> dict[str, 
             raise ConfigError(f"{path}: schema fragment exceeds maximum nesting depth") from exc
         except tomllib.TOMLDecodeError as exc:
             raise ConfigError(f"{path}: could not parse TOML schema fragment: {exc}") from exc
+        except ValueError as exc:
+            raise ConfigError(f"{path}: invalid TOML schema fragment") from exc
     if not isinstance(parsed, dict):
         raise ConfigError(f"{path}: schema fragment descriptor must be an object/table")
     return parsed
@@ -865,6 +875,7 @@ def schema_fragment_from_descriptor(
     version = document.get("version")
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
         raise ConfigError(f"{source_label}: version must be a positive integer")
+    check_json_integer_bounds(version, f"{source_label}: version")
 
     description = document.get("description")
     if description is not None and not isinstance(description, str):
@@ -994,6 +1005,7 @@ def schema_fragment_from_descriptor(
             from_version = raw_migration.get("from_version")
             if not isinstance(from_version, int) or isinstance(from_version, bool) or from_version < 1:
                 raise ConfigError(f"{mig_label}.from_version must be a positive integer")
+            check_json_integer_bounds(from_version, f"{mig_label}.from_version")
             if from_version >= version:
                 raise ConfigError(f"{mig_label}.from_version must be less than fragment version {version}")
             if from_version in seen_from_versions:
