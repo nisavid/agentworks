@@ -173,16 +173,23 @@ projections, tools, or adapters, not to the core Config merge engine.
 
 - The parser, merge behavior, and consumer decision helper are limited to the
   tested portable runtime slice.
-- The Codex plugin guard hook consumes per-call `apply_authority` for Config
-  local-write MCP tools. No hook consumes the full runtime diagnostic model yet;
-  Issue Tracker Ops enforces only its adapter-owned GitHub API mutation
-  preflight.
+- The bundled plugin `PreToolUse` guard hook (`hooks/hooks.json` and
+  `hooks/config_write_guard.py`) consumes per-call `apply_authority` for bare
+  and Claude Code plugin-scoped Config local-write MCP tools in Codex and
+  Claude Code. No hook consumes the full runtime diagnostic model yet,
+  Antigravity and Pi do not claim `PreToolUse` hook enforcement, and Issue
+  Tracker Ops enforces only its adapter-owned GitHub API mutation preflight.
+- Account-backed Codex live review is deferred awaiting regaining ChatGPT
+  access, live Claude Code verification is pending cross-harness review, live
+  user-home harness installations require separate operator confirmation,
+  Antigravity and Pi lack dedicated Vanilla Harness Capability Profiles, and
+  portable root `plugin.json` is deferred alongside Codex Agent-Plugins
+  alignment and `#218` (which also owns external dependency and upgrade
+  authority).
 - No provider-specific secret resolver exists yet.
 - No general source patch or revision writer exists yet.
 - Onboarding output is deterministic JSON; no interactive harness projection
   consumes it yet.
-- No harness projection has been verified against current harness versions for
-  this equipment.
 
 ## Security decision
 

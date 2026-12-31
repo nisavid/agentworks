@@ -22,7 +22,7 @@ SERVER_ENV_VAR_NAMES = ("AGENTWORKS_ROOT",)
 def has_agentworks_marketplace(candidate: Path) -> bool:
     try:
         data = json.loads((candidate / MARKETPLACE_MARKER).read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return False
     if not isinstance(data, dict) or data.get("name") != "agentworks":
         return False
@@ -49,8 +49,11 @@ def candidate_is_agentworks_root(candidate: Path) -> bool:
 
 def find_agentworks_root(*, env_root: str | None = None, start_dir: Path | None = None) -> Path | None:
     if env_root:
-        env_candidate = Path(env_root).expanduser()
-        if candidate_is_agentworks_root(env_candidate):
+        try:
+            env_candidate = Path(env_root).expanduser()
+        except (OSError, RuntimeError):
+            env_candidate = None
+        if env_candidate is not None and candidate_is_agentworks_root(env_candidate):
             return env_candidate.resolve()
     current = (start_dir if start_dir is not None else Path.cwd()).expanduser().resolve()
     if candidate_is_agentworks_root(current):
@@ -83,6 +86,23 @@ def bundled_server_path() -> Path | None:
     return tools_dir / BUNDLED_SERVER.name
 
 
+def resolve_python_executable() -> str | None:
+    if sys.executable:
+        try:
+            candidate = Path(sys.executable).resolve(strict=True)
+        except OSError:
+            candidate = None
+        if candidate is not None and candidate.is_file():
+            return str(candidate)
+    try:
+        fallback = Path("/proc/self/exe").resolve(strict=True)
+    except OSError:
+        return None
+    if fallback.is_file() and os.access(fallback, os.X_OK):
+        return str(fallback)
+    return None
+
+
 def server_environment() -> dict[str, str]:
     return {
         name: value
@@ -106,9 +126,17 @@ def launch(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    python_executable = resolve_python_executable()
+    if python_executable is None:
+        print(
+            "Agent Equipment Config MCP launcher could not resolve an executable "
+            "Python interpreter path.",
+            file=sys.stderr,
+        )
+        return 2
+
     if root is not None:
         os.chdir(root)
-    python_executable = str(Path(sys.executable).resolve())
     try:
         os.execve(
             python_executable,

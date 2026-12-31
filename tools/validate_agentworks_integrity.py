@@ -1627,19 +1627,21 @@ PUBLISHED_EQUIPMENT_EMPTY_STOCK_SENTENCE = (
 )
 AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT = "plugins/agent-equipment-config"
 AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION = "0.2.0"
-AGENT_PLUGINS_V1_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 AGENT_EQUIPMENT_CONFIG_PLUGIN_MARKETPLACE_PATH = ".agents/plugins/marketplace.json"
 AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH = ".claude-plugin/marketplace.json"
-AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH = (
-    f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/plugin.json"
-)
 AGENT_EQUIPMENT_CONFIG_PLUGIN_MANIFEST_PATH = (
     f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.codex-plugin/plugin.json"
 )
 AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH = (
     f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.claude-plugin/plugin.json"
 )
-AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH = f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.mcp.json"
+AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH = (
+    f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.codex-plugin/mcp.json"
+)
+AGENT_EQUIPMENT_CONFIG_PLUGIN_FORBIDDEN_ROOT_PATHS = (
+    f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.mcp.json",
+    f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/plugin.json",
+)
 AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH = f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/hooks/hooks.json"
 AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH = (
     f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/hooks/config_write_guard.py"
@@ -1664,7 +1666,6 @@ AGENT_EQUIPMENT_CONFIG_PLUGIN_REQUIRED_PATHS = [
     *AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_PATHS,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_MARKETPLACE_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
-    AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_MANIFEST_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH,
@@ -1691,7 +1692,6 @@ AGENT_EQUIPMENT_CONFIG_PLUGIN_STOCK_COMPONENT_PATHS = {
     "Cross-harness plugin manifests": frozenset(
         {
             AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
-            AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
             AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
         }
     ),
@@ -1711,7 +1711,7 @@ AGENT_EQUIPMENT_CONFIG_PLUGIN_STOCK_COMPONENT_KINDS = {
 }
 AGENT_EQUIPMENT_CONFIG_MCP_WRITE_TOOLS = ["config.apply", "migrate.config_apply"]
 AGENT_EQUIPMENT_CONFIG_HOOK_MATCHER = (
-    r"mcp__agent[-_]equipment[-_]config__(config[._]apply|migrate[._]config[._]apply)"
+    r"mcp__(plugin[-_]agent[-_]equipment[-_]config[-_])?agent[-_]equipment[-_]config__(config[._]apply|migrate[._]config[._]apply)"
 )
 AGENT_EQUIPMENT_CONFIG_GUARD_OUTPUT_LIMIT_BYTES = 8192
 PUBLISHED_EQUIPMENT_PROMOTION_STATES = {
@@ -7104,7 +7104,7 @@ SERVER_ENV_VAR_NAMES = ("AGENTWORKS_ROOT",)
 def has_agentworks_marketplace(candidate: Path) -> bool:
     try:
         data = json.loads((candidate / MARKETPLACE_MARKER).read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return False
     if not isinstance(data, dict) or data.get("name") != "agentworks":
         return False
@@ -7131,8 +7131,11 @@ def candidate_is_agentworks_root(candidate: Path) -> bool:
 
 def find_agentworks_root(*, env_root: str | None = None, start_dir: Path | None = None) -> Path | None:
     if env_root:
-        env_candidate = Path(env_root).expanduser()
-        if candidate_is_agentworks_root(env_candidate):
+        try:
+            env_candidate = Path(env_root).expanduser()
+        except (OSError, RuntimeError):
+            env_candidate = None
+        if env_candidate is not None and candidate_is_agentworks_root(env_candidate):
             return env_candidate.resolve()
     current = (start_dir if start_dir is not None else Path.cwd()).expanduser().resolve()
     if candidate_is_agentworks_root(current):
@@ -7165,6 +7168,23 @@ def bundled_server_path() -> Path | None:
     return tools_dir / BUNDLED_SERVER.name
 
 
+def resolve_python_executable() -> str | None:
+    if sys.executable:
+        try:
+            candidate = Path(sys.executable).resolve(strict=True)
+        except OSError:
+            candidate = None
+        if candidate is not None and candidate.is_file():
+            return str(candidate)
+    try:
+        fallback = Path("/proc/self/exe").resolve(strict=True)
+    except OSError:
+        return None
+    if fallback.is_file() and os.access(fallback, os.X_OK):
+        return str(fallback)
+    return None
+
+
 def server_environment() -> dict[str, str]:
     return {
         name: value
@@ -7188,9 +7208,17 @@ def launch(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    python_executable = resolve_python_executable()
+    if python_executable is None:
+        print(
+            "Agent Equipment Config MCP launcher could not resolve an executable "
+            "Python interpreter path.",
+            file=sys.stderr,
+        )
+        return 2
+
     if root is not None:
         os.chdir(root)
-    python_executable = str(Path(sys.executable).resolve())
     try:
         os.execve(
             python_executable,
@@ -7220,7 +7248,10 @@ import sys
 from typing import Any
 
 
-CONFIG_SERVER_NAME = "agent_equipment_config"
+CONFIG_SERVER_NAMES = {
+    "agent_equipment_config",
+    "plugin_agent_equipment_config_agent_equipment_config",
+}
 WRITE_TOOLS = {"config_apply", "migrate_config_apply"}
 
 
@@ -7234,7 +7265,7 @@ def is_config_local_write_tool(tool_name: str) -> bool:
     if len(parts) != 3 or parts[0] != "mcp":
         return False
     server, tool = parts[1], parts[2]
-    return normalized_tool_name(server) == CONFIG_SERVER_NAME and normalized_tool_name(tool) in WRITE_TOOLS
+    return normalized_tool_name(server) in CONFIG_SERVER_NAMES and normalized_tool_name(tool) in WRITE_TOOLS
 
 
 def tool_input(payload: dict[str, Any]) -> dict[str, Any]:
@@ -7829,11 +7860,95 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
             True,
         ),
         (
+            "plugin_scoped_config_apply_denies_missing_authority",
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__config_apply",
+                    "tool_input": {"plan": {"actions": []}},
+                },
+                separators=(",", ":"),
+            ),
+            True,
+        ),
+        (
+            "plugin_scoped_config_apply_dot_denies_missing_authority",
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__config.apply",
+                    "tool_input": {"plan": {"actions": []}},
+                },
+                separators=(",", ":"),
+            ),
+            True,
+        ),
+        (
+            "plugin_scoped_config_apply_allows_operator_authority",
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__config_apply",
+                    "tool_input": {"apply_authority": "operator"},
+                },
+                separators=(",", ":"),
+            ),
+            False,
+        ),
+        (
+            "plugin_scoped_migrate_config_apply_denies_missing_authority",
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__migrate_config_apply",
+                    "tool_input": {"layer_paths": []},
+                },
+                separators=(",", ":"),
+            ),
+            True,
+        ),
+        (
+            "plugin_scoped_migrate_config_apply_dot_denies_missing_authority",
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__migrate.config_apply",
+                    "tool_input": {"layer_paths": []},
+                },
+                separators=(",", ":"),
+            ),
+            True,
+        ),
+        (
+            "plugin_scoped_migrate_config_apply_allows_operator_authority",
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__migrate.config_apply",
+                    "tool_input": {"apply_authority": "operator"},
+                },
+                separators=(",", ":"),
+            ),
+            False,
+        ),
+        (
             "ignore_unrelated_tool",
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
                     "tool_name": "mcp__other_server__config.apply",
+                    "tool_input": {},
+                },
+                separators=(",", ":"),
+            ),
+            False,
+        ),
+        (
+            "ignore_lookalike_plugin_scoped_tool",
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_other_agent-equipment-config__config_apply",
                     "tool_input": {},
                 },
                 separators=(",", ":"),
@@ -8087,6 +8202,51 @@ def plugin_runtime_file_results(root: Path) -> list[CheckResult]:
     return results
 
 
+def mcp_server_version_ast_result(root: Path) -> CheckResult | None:
+    ok, _detail, server_path = repo_relative_path_status(
+        root, AGENT_EQUIPMENT_CONFIG_STANDALONE_MCP_SERVER_PATH, "file"
+    )
+    if not ok:
+        return None
+    try:
+        tree = ast.parse(server_path.read_bytes(), filename=str(server_path))
+    except (OSError, UnicodeDecodeError, SyntaxError) as error:
+        return CheckResult(
+            "agent_equipment_config_codex_plugin:server_version",
+            False,
+            f"standalone MCP server must be readable Python: {error}",
+            AGENT_EQUIPMENT_CONFIG_STANDALONE_MCP_SERVER_PATH,
+        )
+    versions: list[object] = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "SERVER_VERSION":
+                    versions.append(
+                        node.value.value
+                        if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+                        else None
+                    )
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "SERVER_VERSION"
+        ):
+            versions.append(
+                node.value.value
+                if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+                else None
+            )
+    if len(versions) != 1 or versions[0] != AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION:
+        return CheckResult(
+            "agent_equipment_config_codex_plugin:server_version",
+            False,
+            f"SERVER_VERSION must be {AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION}",
+            AGENT_EQUIPMENT_CONFIG_STANDALONE_MCP_SERVER_PATH,
+        )
+    return None
+
+
 def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult]:
     results: list[CheckResult] = []
     for required_path in AGENT_EQUIPMENT_CONFIG_PLUGIN_REQUIRED_PATHS:
@@ -8100,6 +8260,20 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
                     required_path,
                 )
             )
+    for forbidden_path in AGENT_EQUIPMENT_CONFIG_PLUGIN_FORBIDDEN_ROOT_PATHS:
+        candidate = root / forbidden_path
+        if candidate.exists() or candidate.is_symlink():
+            results.append(
+                CheckResult(
+                    f"agent_equipment_config_codex_plugin:forbidden_path:{forbidden_path}",
+                    False,
+                    "forbidden root plugin path must not exist; keep Codex MCP in .codex-plugin/mcp.json and defer root plugin.json",
+                    forbidden_path,
+                )
+            )
+    server_version_error = mcp_server_version_ast_result(root)
+    if server_version_error is not None:
+        results.append(server_version_error)
     results.extend(validate_agent_equipment_config_codex_plugin_inventory(root))
     results.extend(plugin_runtime_file_results(root))
     for name in (*AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_SOURCES, "__init__.py"):
@@ -8294,7 +8468,7 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
             )
         for field, expected, kind in [
             ("skills", "./skills/", "directory"),
-            ("mcpServers", "./.mcp.json", "file"),
+            ("mcpServers", "./.codex-plugin/mcp.json", "file"),
             ("hooks", "./hooks/hooks.json", "file"),
         ]:
             path_result = plugin_manifest_path_value_is_safe(
@@ -8364,102 +8538,6 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
                     )
                 )
 
-    portable_manifest, error = load_json_object(
-        root, AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH
-    )
-    if error is not None:
-        results.append(error)
-    elif portable_manifest is not None:
-        allowed_portable_keys = {
-            "$schema",
-            "name",
-            "version",
-            "description",
-            "author",
-            "homepage",
-            "repository",
-            "license",
-            "keywords",
-            "extensions",
-        }
-        unexpected_portable_keys = sorted(set(portable_manifest) - allowed_portable_keys)
-        if unexpected_portable_keys:
-            results.append(
-                CheckResult(
-                    "agent_equipment_config_codex_plugin:portable_manifest:unexpected",
-                    False,
-                    f"unexpected portable manifest keys: {', '.join(unexpected_portable_keys)}",
-                    AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
-                )
-            )
-        for field, expected in {
-            "$schema": AGENT_PLUGINS_V1_SCHEMA,
-            "name": "agent-equipment-config",
-            "version": AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION,
-            "description": None,
-            "repository": "https://github.com/nisavid/agentworks",
-        }.items():
-            value = portable_manifest.get(field)
-            if expected is None:
-                valid = isinstance(value, str) and bool(value.strip())
-                detail = f"{field} must be a non-empty string"
-            else:
-                valid = value == expected
-                detail = f"{field} must be {expected}"
-            if not valid:
-                results.append(
-                    CheckResult(
-                        f"agent_equipment_config_codex_plugin:portable_manifest:{field}",
-                        False,
-                        detail,
-                        AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
-                    )
-                )
-        portable_author = portable_manifest.get("author")
-        if not (
-            isinstance(portable_author, dict)
-            and set(portable_author) <= {"name", "email", "url"}
-            and isinstance(portable_author.get("name"), str)
-            and portable_author.get("name", "").strip()
-            and isinstance(portable_author.get("url"), str)
-            and portable_author.get("url", "").strip()
-        ):
-            results.append(
-                CheckResult(
-                    "agent_equipment_config_codex_plugin:portable_manifest:author",
-                    False,
-                    "author must contain non-empty name and url with only standard Agent Plugins fields",
-                    AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
-                )
-            )
-        portable_keywords = portable_manifest.get("keywords")
-        if not (
-            isinstance(portable_keywords, list)
-            and portable_keywords
-            and all(isinstance(item, str) and item.strip() for item in portable_keywords)
-        ):
-            results.append(
-                CheckResult(
-                    "agent_equipment_config_codex_plugin:portable_manifest:keywords",
-                    False,
-                    "keywords must be a non-empty list of strings",
-                    AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
-                )
-            )
-        if "extensions" in portable_manifest:
-            extensions = portable_manifest["extensions"]
-            if not isinstance(extensions, dict) or not all(
-                isinstance(key, str) and isinstance(val, dict) for key, val in extensions.items()
-            ):
-                results.append(
-                    CheckResult(
-                        "agent_equipment_config_codex_plugin:portable_manifest:extensions",
-                        False,
-                        "extensions must map string namespaces to objects",
-                        AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
-                    )
-                )
-
     claude_manifest, error = load_json_object(
         root, AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH
     )
@@ -8493,7 +8571,9 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
             "displayName": "Agent Equipment Config",
             "version": AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION,
             "description": None,
+            "homepage": "https://github.com/nisavid/agentworks",
             "repository": "https://github.com/nisavid/agentworks",
+            "license": None,
         }.items():
             value = claude_manifest.get(field)
             if expected is None:
@@ -8514,6 +8594,8 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
         claude_author = claude_manifest.get("author")
         if not (
             isinstance(claude_author, dict)
+            and set(claude_author) <= {"name", "email", "url"}
+            and all(isinstance(val, str) and val.strip() for val in claude_author.values())
             and isinstance(claude_author.get("name"), str)
             and claude_author.get("name", "").strip()
             and isinstance(claude_author.get("url"), str)
@@ -8523,7 +8605,21 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
                 CheckResult(
                     "agent_equipment_config_codex_plugin:claude_manifest:author",
                     False,
-                    "author.name and author.url must be non-empty strings",
+                    "author must contain non-empty name and url with only allowed author keys",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+                )
+            )
+        claude_keywords = claude_manifest.get("keywords")
+        if not (
+            isinstance(claude_keywords, list)
+            and claude_keywords
+            and all(isinstance(item, str) and item.strip() for item in claude_keywords)
+        ):
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_manifest:keywords",
+                    False,
+                    "keywords must be a non-empty list of strings",
                     AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
                 )
             )
@@ -8565,6 +8661,19 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
     if error is not None:
         results.append(error)
     elif claude_marketplace is not None:
+        allowed_claude_marketplace_keys = {"name", "owner", "description", "plugins"}
+        unexpected_claude_marketplace_keys = sorted(
+            set(claude_marketplace) - allowed_claude_marketplace_keys
+        )
+        if unexpected_claude_marketplace_keys:
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_marketplace:unexpected",
+                    False,
+                    f"unexpected Claude marketplace keys: {', '.join(unexpected_claude_marketplace_keys)}",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                )
+            )
         if claude_marketplace.get("name") != "agentworks":
             results.append(
                 CheckResult(
@@ -8577,6 +8686,8 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
         owner = claude_marketplace.get("owner")
         if not (
             isinstance(owner, dict)
+            and set(owner) <= {"name", "url"}
+            and all(isinstance(val, str) and val.strip() for val in owner.values())
             and isinstance(owner.get("name"), str)
             and owner.get("name", "").strip()
         ):
@@ -8584,7 +8695,7 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
                 CheckResult(
                     "agent_equipment_config_codex_plugin:claude_marketplace:owner",
                     False,
-                    "Claude marketplace owner.name must be a non-empty string",
+                    "Claude marketplace owner must contain non-empty name (and optional url) with no unexpected keys",
                     AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
                 )
             )
@@ -8607,7 +8718,7 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
             for item in claude_plugin_records
             if isinstance(item, dict) and item.get("name") == "agent-equipment-config"
         ]
-        if len(claude_matches) != 1:
+        if len(claude_plugin_records) != 1 or len(claude_matches) != 1:
             results.append(
                 CheckResult(
                     "agent_equipment_config_codex_plugin:claude_marketplace:agent-equipment-config",
@@ -8618,6 +8729,17 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
             )
         else:
             claude_record = claude_matches[0]
+            allowed_claude_plugin_keys = {"name", "description", "source", "category"}
+            unexpected_claude_plugin_keys = sorted(set(claude_record) - allowed_claude_plugin_keys)
+            if unexpected_claude_plugin_keys:
+                results.append(
+                    CheckResult(
+                        "agent_equipment_config_codex_plugin:claude_marketplace:plugin:unexpected",
+                        False,
+                        f"unexpected Claude marketplace plugin keys: {', '.join(unexpected_claude_plugin_keys)}",
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                    )
+                )
             claude_source = claude_record.get("source")
             if claude_source != "./plugins/agent-equipment-config":
                 results.append(
@@ -8677,7 +8799,7 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
                 CheckResult(
                     "agent_equipment_config_codex_plugin:mcp:wrapper",
                     False,
-                    f".mcp.json must use a direct MCP server map, not wrapper keys: {', '.join(wrapper_keys)}",
+                    f".codex-plugin/mcp.json must use a direct MCP server map, not wrapper keys: {', '.join(wrapper_keys)}",
                     AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH,
                 )
             )
@@ -8687,7 +8809,7 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
                 CheckResult(
                     "agent_equipment_config_codex_plugin:mcp:server_map",
                     False,
-                    ".mcp.json must be a direct MCP server map object",
+                    ".codex-plugin/mcp.json must be a direct MCP server map object",
                     AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH,
                 )
             )

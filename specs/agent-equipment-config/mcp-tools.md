@@ -18,15 +18,44 @@ This spec describes desired behavior and the current runtime boundary. It does n
 
 The plugin bundle (`plugins/agent-equipment-config/`) distributes a
 byte-identical snapshot of that server (`serverInfo.version = "0.2.0"`) and the
-Config engine under `plugins/agent-equipment-config/mcp/runtime/tools/`.
-Its launcher runs the bundled snapshot directly in any consumer workspace
-without requiring `AGENTWORKS_ROOT` (optionally changing directory when
-`AGENTWORKS_ROOT` or an ancestor matches an Agentworks checkout), fails closed
-if any bundled file or runtime directory is missing or symlinked, and executes
-only installed code with Python `-I -S` and a minimal environment. Refresh the
-snapshot with `tools/build_agent_equipment_config_plugin.py` when canonical
-sources change; repository validation enforces parity. An existing installation
-changes code only through a plugin update or reinstall.
+Config engine under `plugins/agent-equipment-config/mcp/runtime/tools/`, with
+synchronized `0.2.0` manifests for Codex (`.codex-plugin/plugin.json`,
+`.codex-plugin/mcp.json`, and repo `.agents/plugins/marketplace.json`) and
+Claude Code (`.claude-plugin/plugin.json` and repo
+`.claude-plugin/marketplace.json`), plus documented projections and bundled CLI
+fallback for Antigravity and Pi. Its launcher runs the bundled snapshot
+directly in any consumer workspace without requiring `AGENTWORKS_ROOT`
+(optionally changing directory when `AGENTWORKS_ROOT` or an ancestor matches an
+Agentworks checkout), fails closed if any bundled file or runtime directory is
+missing or symlinked, and executes only installed code with Python `-I -S` and
+a minimal environment. Its `PreToolUse` guard hook (`hooks/hooks.json` and
+`hooks/config_write_guard.py`) matches bare and Claude Code plugin-scoped MCP
+server names to require `apply_authority = "operator"` for `config.apply` and
+`migrate.config_apply`. Refresh the snapshot with
+`tools/build_agent_equipment_config_plugin.py` when canonical sources change;
+repository validation enforces byte parity and `SERVER_VERSION` AST parity. An
+existing installation changes code only through a plugin update or reinstall.
+
+### Cross-harness packaging and deferral boundary
+
+- **Account-backed Codex live review:** deferred awaiting regaining ChatGPT
+  access; non-account scratch mechanics and repository integrity checks remain
+  verified.
+- **Live Claude Code verification:** pending independent cross-harness review
+  before merge; `docs/harness-capabilities/vanilla/claude_code.toml` (`2.1.138`,
+  checked `2026-05-10`) is tracked for refresh, and current packaging claims
+  cite official Claude Code plugin, hook, and MCP reference docs directly.
+- **User-home live installations:** excluded from repository changes and
+  require separate operator confirmation.
+- **Antigravity and Pi:** no dedicated Vanilla Harness Capability Profiles
+  exist yet under `docs/harness-capabilities/vanilla/`; projections cover
+  documented discovery, operator-configured stdio MCP, and bundled CLI fallback
+  without claiming `PreToolUse` hook enforcement.
+- **Portable root `plugin.json`:** deferred alongside Codex Agent-Plugins
+  profile refresh and `#218` because upstream Codex prefers root `plugin.json`
+  over `.codex-plugin/plugin.json`, hardcodes `./mcp.json`, and clears hooks
+  without `extensions["com.openai"]`.
+- **External dependency and upgrade authority:** owned by `#218`.
 
 ## Tool definition contract
 

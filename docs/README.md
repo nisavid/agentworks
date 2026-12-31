@@ -98,8 +98,9 @@ agent equipment.
 - [Templates](../templates/): starting points an agent can copy while making
   future equipment.
 - [Agent Equipment Config](equipment/agent-equipment-config.md): published
-  runtime slice with fluent CLI operations, MCP parity tools, a Codex plugin,
-  and a routing skill for shared Config.
+  runtime slice (`0.2.0`) with fluent CLI operations, MCP parity tools,
+  declarative external schema fragments, cross-harness Codex and Claude Code
+  plugin packaging, and a routing skill for shared Config.
 - [Agent Equipment Config shop card](equipment/shop-cards/agent-equipment-config.md):
   Wielder and Outfitter-facing stock card for the current Config surfaces.
 - [Config integration guide](equipment/agent-equipment-config-integration.md):
@@ -140,11 +141,11 @@ The current roadmap points to equipment lines that still have future slices:
 
 - [Agent Equipment Config](../specs/agent-equipment-config/): shared,
   layerable, enforceable configuration across equipment; the
-  [runtime slice](equipment/agent-equipment-config.md), Codex plugin, and
-  routing skill are published, and the
+  [runtime slice](equipment/agent-equipment-config.md), cross-harness plugin
+  bundle (`0.2.0`), and routing skill are published, and the
   [integration guide](equipment/agent-equipment-config-integration.md) and
   [PRD](prd/agent-equipment-config.md) record the current user path and
-  required CLI, MCP, and Codex plugin operation surfaces.
+  required CLI, MCP, and plugin operation surfaces.
 - [Issue Tracker Ops](../specs/issue-tracker-ops/): direct GitHub
   Issues baseline operations and future issue lifecycle equipment. Issue Ops
   is the accepted shorthand.

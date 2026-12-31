@@ -82,24 +82,26 @@ friction before a mutation-capable call.
 
 The plugin in `plugins/agent-equipment-config/` equips a thin routing skill,
 plugin-local MCP launcher, bundled runtime snapshot (`0.2.0`), and `PreToolUse`
-guard hook with manifests for portable Agent Plugins v1.0.0 (`plugin.json`),
-Claude Code (`.claude-plugin/plugin.json` and repo
-`.claude-plugin/marketplace.json`), and Codex (`.codex-plugin/plugin.json` and
-repo `.agents/plugins/marketplace.json`), plus documented projections and CLI
-fallback for Antigravity and Pi. Its launcher runs from any external consumer
-workspace without requiring `AGENTWORKS_ROOT` or Agentworks checkout markers;
-when `AGENTWORKS_ROOT` or an ancestor directory matches the Agentworks checkout
-markers (`tools/agent_equipment_config_mcp_server.py`,
-`inventory/equipment.toml`, and `.agents/plugins/marketplace.json`), it changes
-directory to that checkout, and otherwise stays in the caller's working
-directory. It validates that the bundled runtime is complete and symlink-free,
-then executes only the installed snapshot with Python `-I -S` and a minimal
-environment. Checkout or consumer workspace edits do not change installed code;
-update or reinstall the plugin to adopt a new snapshot. Its guard hook denies
-Config local-write MCP calls that omit `apply_authority = "operator"` in
-harnesses that load `hooks/hooks.json` (Codex and Claude Code), while the
-runtime enforces `apply_authority = "operator"` across every harness. Hook
-trust and MCP approval prompts remain host policy surfaces.
+guard hook with manifests for Claude Code (`.claude-plugin/plugin.json` and
+repo `.claude-plugin/marketplace.json`) and Codex (`.codex-plugin/plugin.json`,
+`.codex-plugin/mcp.json`, and repo `.agents/plugins/marketplace.json`), plus
+documented projections and CLI fallback for Antigravity and Pi. A portable root
+`plugin.json` is deferred alongside Codex Agent-Plugins alignment and `#218` so
+it does not hijack Codex manifest discovery before Codex and `#218` align. Its
+launcher runs from any external consumer workspace without requiring
+`AGENTWORKS_ROOT` or Agentworks checkout markers; when `AGENTWORKS_ROOT` or an
+ancestor directory matches the Agentworks checkout markers
+(`tools/agent_equipment_config_mcp_server.py`, `inventory/equipment.toml`, and
+`.agents/plugins/marketplace.json`), it changes directory to that checkout, and
+otherwise stays in the caller's working directory. It validates that the
+bundled runtime is complete and symlink-free, then executes only the installed
+snapshot with Python `-I -S` and a minimal environment. Checkout or consumer
+workspace edits do not change installed code; update or reinstall the plugin to
+adopt a new snapshot. Its guard hook denies Config local-write MCP calls that
+omit `apply_authority = "operator"` in harnesses that load `hooks/hooks.json`
+(Codex and Claude Code, including Claude Code's plugin-scoped MCP tool names),
+while the runtime enforces `apply_authority = "operator"` across every harness.
+Hook trust and MCP approval prompts remain host policy surfaces.
 
 ## Load contract
 

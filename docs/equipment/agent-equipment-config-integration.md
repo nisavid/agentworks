@@ -274,31 +274,32 @@ the self-contained stdio MCP runtime, and local-write hook friction together.
 One plugin source ships aligned `0.2.0` metadata and runtime bytes across
 harnesses:
 
-- **Portable Agent Plugins v1.0.0 (`plugins/agent-equipment-config/plugin.json`):**
-  exposes closed-world core metadata (`$schema`:
-  `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`) and
-  `skills/agent-equipment-config/SKILL.md` with zero custom top-level keys and
-  no unratified `extensions` block (external dependency declarations,
-  compatibility negotiation, and install/upgrade authority belong to `#218`).
 - **Claude Code (`.claude-plugin/marketplace.json` +
   `plugins/agent-equipment-config/.claude-plugin/plugin.json`):** grounded in
-  `docs/harness-capabilities/vanilla/claude_code.toml` (`2.1.138`). Declares
-  inline `mcpServers` running
+  official Claude Code plugin, hook, and MCP reference docs
+  (`code.claude.com/docs/en/plugins-reference`, `code.claude.com/docs/en/hooks`,
+  `code.claude.com/docs/en/mcp`). Note: `docs/harness-capabilities/vanilla/claude_code.toml`
+  (`2.1.138`, checked `2026-05-10`) has not been refreshed yet and is tracked
+  for follow-up. Declares inline `mcpServers` running
   `python3.14 -I -S ${CLAUDE_PLUGIN_ROOT}/mcp/agent_equipment_config_launcher.py`
   so the server inherits the consumer workspace `cwd` directly, while relying on
-  Claude Code's standard auto-discovery for `skills/` and `hooks/hooks.json`.
+  Claude Code's standard auto-discovery for `skills/` and `hooks/hooks.json`
+  (whose matcher and guard cover both bare and Claude Code plugin-scoped MCP
+  server names). Codex's dialect MCP file lives at `.codex-plugin/mcp.json` so
+  it stays out of Claude Code's root `.mcp.json` auto-discovery slot.
 - **Codex (`.agents/plugins/marketplace.json` +
-  `plugins/agent-equipment-config/.codex-plugin/plugin.json` + `.mcp.json`):**
-  grounded in `docs/harness-capabilities/vanilla/codex.toml` (`0.139.0`).
-  Retains the locally verified direct `.mcp.json` server map, `cwd: "."`,
+  `plugins/agent-equipment-config/.codex-plugin/plugin.json` +
+  `.codex-plugin/mcp.json`):** grounded in
+  `docs/harness-capabilities/vanilla/codex.toml` (`0.139.0`). Retains the
+  locally verified direct MCP server map, `cwd: "."`,
   `env_vars: ["AGENTWORKS_ROOT"]`, prompt approval overrides, and
   `hooks/hooks.json`. Account-backed Codex live review is deferred awaiting
   regaining ChatGPT access; non-account scratch mechanics and validator checks
   remain verified.
 - **Antigravity:** no dedicated Vanilla Harness Capability Profile exists yet
-  in `docs/harness-capabilities/vanilla/`. Grounded in portable `plugin.json` +
-  `skills/agent-equipment-config/SKILL.md` discovery, operator-configured stdio
-  MCP invoking
+  in `docs/harness-capabilities/vanilla/`. Grounded in
+  `skills/agent-equipment-config/SKILL.md`, operator-configured stdio MCP
+  invoking
   `python3.14 -I -S <installed-plugin-root>/mcp/agent_equipment_config_launcher.py`,
   and bundled CLI fallback. Does not claim `hooks/hooks.json` enforcement.
 - **Pi:** no dedicated Vanilla Harness Capability Profile exists yet in
@@ -307,6 +308,13 @@ harnesses:
   `pi mcp add agent-equipment-config -l -- python3.14 -I -S <installed-plugin-root>/mcp/agent_equipment_config_launcher.py`
   in trusted projects) plus bundled CLI fallback when `--no-mcp` is active.
   Does not claim `hooks/hooks.json` enforcement.
+- **Portable Agent Plugins root `plugin.json` (deferred):** intentionally
+  omitted from `0.2.0` and deferred alongside Codex Agent-Plugins profile
+  refresh and `#218`. Upstream Codex prefers root `plugin.json` over
+  `.codex-plugin/plugin.json`, hardcodes `./mcp.json`, and clears hooks without
+  `extensions["com.openai"]`, so shipping root `plugin.json` now would hijack
+  Codex manifest discovery. External dependency declarations, compatibility
+  negotiation, and install/upgrade authority also belong to `#218`.
 
 The bundled launcher (`mcp/agent_equipment_config_launcher.py`) runs from any
 external consumer workspace without requiring `AGENTWORKS_ROOT` or Agentworks
@@ -314,15 +322,19 @@ checkout markers. When `AGENTWORKS_ROOT` or an ancestor directory matches the
 Agentworks checkout markers (`tools/agent_equipment_config_mcp_server.py`,
 `inventory/equipment.toml`, and `.agents/plugins/marketplace.json`), the
 launcher changes directory to that checkout; otherwise it stays in the caller's
-working directory. In every case it validates that `mcp/runtime/`,
-`mcp/runtime/tools/`, and all three bundled files exist as regular,
-symlink-free files under `mcp/` and executes only the installed snapshot with
-Python `-I -S` and a minimal environment (`{}` when `AGENTWORKS_ROOT` is unset;
-`AGENTWORKS_ROOT` only when set). Consumer or checkout Python files never run.
-Keep behavior in the canonical runtime and server, then refresh the plugin
-snapshot with `python3.14 tools/build_agent_equipment_config_plugin.py`.
-Repository validation checks byte parity; installed plugins adopt runtime
-changes only after an explicit plugin update or reinstall.
+working directory. Invalid `AGENTWORKS_ROOT` values (such as unexpandable
+`~user` paths) and malformed or non-UTF-8 marketplace files are safely ignored.
+In every case it validates that `mcp/runtime/`, `mcp/runtime/tools/`, and all
+three bundled files exist as regular, symlink-free files under `mcp/`, resolves
+an executable Python interpreter path (failing closed if unavailable), and
+executes only the installed snapshot with Python `-I -S` and a minimal
+environment (`{}` when `AGENTWORKS_ROOT` is unset; `AGENTWORKS_ROOT` only when
+set). Consumer or checkout Python files never run. Keep behavior in the
+canonical runtime and server, then refresh the plugin snapshot with
+`python3.14 tools/build_agent_equipment_config_plugin.py`. Repository
+validation checks byte parity and `SERVER_VERSION` AST parity (`0.2.0`);
+installed plugins adopt runtime changes only after an explicit plugin update or
+reinstall.
 
 ### Caller-side layer, fragment, and CLI-fallback conventions
 
@@ -339,9 +351,14 @@ to Config:
   when shared Config is absent or narrowed for one session.
 - **Workspace-relative vs. absolute `layer_paths` and `fragment_paths`:**
   workspace-relative paths resolve when the MCP server inherits the consumer
-  workspace `cwd` (Claude Code, Pi, standalone server, or direct CLI). Pass
+  workspace `cwd` (Claude Code, Pi, Antigravity, standalone server, or direct
+  CLI) and `AGENTWORKS_ROOT` is not exported to a marked Agentworks checkout in
+  the parent shell environment (if `AGENTWORKS_ROOT` points to a marked
+  Agentworks checkout, the launcher changes directory to that checkout; unset
+  `AGENTWORKS_ROOT` or pass absolute paths in external workspaces). Also pass
   absolute paths when a host launches MCP from a plugin cache directory without
-  changing `cwd` (such as Codex `.mcp.json` outside an Agentworks checkout).
+  changing `cwd` (such as Codex `.codex-plugin/mcp.json` outside an Agentworks
+  checkout).
 - **CLI fallback when MCP is unavailable:** run
   `python3.14 -I -S <installed-plugin-root>/mcp/runtime/tools/agent_equipment_config.py`
   from any external consumer workspace, or

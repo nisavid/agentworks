@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__agent[-_]equipment[-_]config__(config[._]apply|migrate[._]config[._]apply)",
+        "matcher": "mcp__(plugin[-_]agent[-_]equipment[-_]config[-_])?agent[-_]equipment[-_]config__(config[._]apply|migrate[._]config[._]apply)",
         "hooks": [
           {
             "type": "command",

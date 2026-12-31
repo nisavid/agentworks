@@ -241,10 +241,10 @@ until a later harness adapter implements blocking controls.
 
 | Harness | Discovery and exposure for this slice | Blocking and advisory boundary |
 | --- | --- | --- |
-| Codex | A Codex agent, hook, automation, or external `codex exec` wrapper supplies repository-committed TOML, local-only TOML, checkout-local state, generated state, `--plain-handoff` session TOML, and schema fragments through the Python module. Effective-config and config-diff JSON are printed to stdout or captured by the invoking agent surface. Secret references stay unresolved metadata. | The engine classifies mutation-unsafe output as `blocking`, but Codex enforcement remains advisory unless a future hook, permission profile, or automation wrapper consumes the JSON and blocks the action. |
+| Codex | A Codex agent, plugin, hook, automation, or external `codex exec` wrapper supplies repository-committed TOML, local-only TOML, checkout-local state, generated state, `--plain-handoff` session TOML, and schema fragments through the bundled MCP server or Python CLI. Effective-config and config-diff JSON are returned to the invoking surface. Secret references stay unresolved metadata. | The bundled `PreToolUse` guard hook (`hooks/hooks.json` and `hooks/config_write_guard.py`) denies Config local-write MCP calls missing `apply_authority = "operator"`; broader diagnostic, permission-profile, or automation blocking remains a future adapter concern. Account-backed Codex live review is deferred awaiting regaining ChatGPT access. |
 | OpenClaw | An OpenClaw command, hook, cron job, heartbeat turn, or plugin background service supplies the same layer categories and schema fragments to the portable CLI. Effective-config and config-diff JSON are exposed through the invoking command or plugin surface. Secret references stay unresolved metadata. | The engine classifies blocking conditions deterministically; actual OpenClaw hook, webhook, cron, or plugin blocking remains a future adapter concern. |
 | Hermes Agent | A Hermes Agent gateway hook, plugin hook, cron job, curator job, terminal process, or profile-driven command invokes the CLI with committed, local-only, checkout-local, generated, session, and secret-reference inputs. Effective-config and config-diff JSON are returned to the invoking agent surface. | Blocking classifications are decision evidence only until a Hermes-specific gateway, plugin, toolset, or profile adapter enforces them. |
-| Claude Code | A Claude Code hook, Routine, scheduled task, or command invokes the CLI with the available layer paths and schema fragments. Effective-config and config-diff JSON are visible in the command output or captured task context. Secret references remain typed pointers. | Blocking classifications guide the agent or hook consumer; no Claude Code hook or settings enforcement is implemented in this slice. |
+| Claude Code | A Claude Code plugin (`.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json`), hook, Routine, scheduled task, or command invokes the bundled MCP server or CLI with the available layer paths and schema fragments. Effective-config and config-diff JSON are returned through MCP structured content or command output. Secret references remain typed pointers. | The bundled `PreToolUse` guard hook (`hooks/hooks.json` and `hooks/config_write_guard.py`) denies bare and Claude Code plugin-scoped Config local-write MCP calls missing `apply_authority = "operator"`; broader runtime-diagnostic and settings enforcement remains a future adapter concern. Live Claude Code cross-harness verification is tracked before merge. |
 | Cursor | Cursor rules, hooks, Cloud Agent Automations, SDK agents, or CLI configuration can invoke the CLI with the discovered layer paths and schema fragments. Effective-config and config-diff JSON are exposed through the caller. Secret references remain unresolved metadata. | Blocking classifications are advisory until a Cursor hook, automation, SDK agent, or policy surface consumes the JSON and prevents the action. |
 | OpenCode | An OpenCode command template, plugin hook, GitHub Action, external scheduler, or `opencode run` wrapper invokes the CLI with committed, local-only, checkout-local, generated, session, and secret-reference inputs. Effective-config and config-diff JSON are returned to the invoking surface. | Blocking classifications are not enforced by OpenCode in this slice; a future plugin hook, permission, or wrapper may turn them into blocking controls. |
 
@@ -349,6 +349,16 @@ config is discovered, how session overrides are provided, which settings can be
 blocked or enforced, which settings are advisory only, how secret references are
 handled, how schema fragments are registered, and how effective-config output is
 exposed to Agents and humans.
+
+Cross-harness packaging (`0.2.0`) also documents operator-configured stdio MCP
+and bundled CLI fallback projections for Antigravity and Pi while explicitly
+noting that neither has a dedicated Vanilla Harness Capability Profile under
+`docs/harness-capabilities/vanilla/` yet and neither claims `PreToolUse` hook
+enforcement. Portable root `plugin.json` packaging is deferred alongside Codex
+Agent-Plugins profile refresh and `#218`; account-backed Codex live review is
+deferred awaiting regaining ChatGPT access; live user-home harness
+installations require separate operator confirmation; and `#218` owns external
+dependency declarations, compatibility checks, and install/upgrade authority.
 
 ## Non-goals
 

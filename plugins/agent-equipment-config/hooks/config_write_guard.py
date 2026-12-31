@@ -7,7 +7,10 @@ import sys
 from typing import Any
 
 
-CONFIG_SERVER_NAME = "agent_equipment_config"
+CONFIG_SERVER_NAMES = {
+    "agent_equipment_config",
+    "plugin_agent_equipment_config_agent_equipment_config",
+}
 WRITE_TOOLS = {"config_apply", "migrate_config_apply"}
 
 
@@ -21,7 +24,7 @@ def is_config_local_write_tool(tool_name: str) -> bool:
     if len(parts) != 3 or parts[0] != "mcp":
         return False
     server, tool = parts[1], parts[2]
-    return normalized_tool_name(server) == CONFIG_SERVER_NAME and normalized_tool_name(tool) in WRITE_TOOLS
+    return normalized_tool_name(server) in CONFIG_SERVER_NAMES and normalized_tool_name(tool) in WRITE_TOOLS
 
 
 def tool_input(payload: dict[str, Any]) -> dict[str, Any]:

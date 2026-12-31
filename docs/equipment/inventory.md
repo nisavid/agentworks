@@ -29,7 +29,9 @@ Equipment Inspection and Test Plans live in the
 ## Gear-Up Paths
 
 [Agent Equipment Config](agent-equipment-config.md) is available now as a
-published runtime and cross-harness plugin surface (version `0.2.0`), and the
+published runtime and cross-harness plugin surface (version `0.2.0`, with Codex
+and Claude Code manifests; portable root `plugin.json` is deferred alongside
+Codex Agent-Plugins alignment and `#218`), and the
 [Config integration guide](agent-equipment-config-integration.md) shows how
 Smiths, Wielders, and Outfitters connect that runtime to equipment and harness
 surfaces.

@@ -34,17 +34,17 @@ cross-harness integration surfaces:
 - Cross-harness plugin packaging under
   [`plugins/agent-equipment-config/`](../../../plugins/agent-equipment-config/)
   with synchronized `0.2.0` manifests:
-  - Portable Agent Plugins v1.0.0 manifest
-    [`plugins/agent-equipment-config/plugin.json`](../../../plugins/agent-equipment-config/plugin.json)
-    (strict v1.0.0 core metadata; `extensions` reserved for `#218`).
   - Claude Code manifest
     [`plugins/agent-equipment-config/.claude-plugin/plugin.json`](../../../plugins/agent-equipment-config/.claude-plugin/plugin.json)
     and repo marketplace
     [`.claude-plugin/marketplace.json`](../../../.claude-plugin/marketplace.json).
   - Codex manifest
     [`plugins/agent-equipment-config/.codex-plugin/plugin.json`](../../../plugins/agent-equipment-config/.codex-plugin/plugin.json),
-    direct `.mcp.json` server map, and repo marketplace
+    direct [`.codex-plugin/mcp.json`](../../../plugins/agent-equipment-config/.codex-plugin/mcp.json)
+    server map, and repo marketplace
     [`.agents/plugins/marketplace.json`](../../../.agents/plugins/marketplace.json).
+  - Portable root `plugin.json` is deferred alongside Codex Agent-Plugins
+    profile refresh and `#218` so it does not hijack Codex manifest discovery.
   - Workspace-aware MCP launcher
     [`plugins/agent-equipment-config/mcp/agent_equipment_config_launcher.py`](../../../plugins/agent-equipment-config/mcp/agent_equipment_config_launcher.py)
     that executes the bundled runtime snapshot directly from any external
@@ -54,9 +54,9 @@ cross-harness integration surfaces:
   for Smith, Wielder, and Outfitter Config work, including Antigravity and Pi
   projections and bundled CLI fallback.
 - A plugin-bundled `PreToolUse` guard hook (`hooks/hooks.json` and
-  `hooks/config_write_guard.py`) that denies Config local-write MCP calls
-  missing `apply_authority = "operator"` in harnesses that load
-  `hooks/hooks.json` (Codex and Claude Code).
+  `hooks/config_write_guard.py`) that denies bare and Claude Code plugin-scoped
+  Config local-write MCP calls missing `apply_authority = "operator"` in
+  harnesses that load `hooks/hooks.json` (Codex and Claude Code).
 - Wielder, Smith, and Outfitter guidance in the
   [runtime guide](../agent-equipment-config.md) and
   [integration guide](../agent-equipment-config-integration.md).
@@ -100,10 +100,9 @@ deferrals.
   python3.14 tools/agent_equipment_config_mcp_server.py
   ```
 
-- Use the plugin manifests for Claude Code (`.claude-plugin/marketplace.json`),
-  Codex (`.agents/plugins/marketplace.json`), or portable Agent Plugins v1.0.0
-  clients (`plugins/agent-equipment-config/plugin.json`), or follow the
-  documented Antigravity and Pi projections in
+- Use the plugin manifests for Claude Code (`.claude-plugin/marketplace.json`)
+  and Codex (`.agents/plugins/marketplace.json`), or follow the documented
+  Antigravity and Pi projections in
   [`plugins/agent-equipment-config/README.md`](../../../plugins/agent-equipment-config/README.md).
 
 - Use the [Config integration guide](../agent-equipment-config-integration.md)
@@ -129,15 +128,14 @@ deferrals.
   [`templates/config/issue-tracker-ops-plain-handoff.toml`](../../../templates/config/issue-tracker-ops-plain-handoff.toml).
 - Required: Codex plugin,
   [`plugins/agent-equipment-config/.codex-plugin/plugin.json`](../../../plugins/agent-equipment-config/.codex-plugin/plugin.json),
-  [`.mcp.json`](../../../plugins/agent-equipment-config/.mcp.json),
+  [`.codex-plugin/mcp.json`](../../../plugins/agent-equipment-config/.codex-plugin/mcp.json),
   [MCP launcher](../../../plugins/agent-equipment-config/mcp/agent_equipment_config_launcher.py),
   [hooks](../../../plugins/agent-equipment-config/hooks/hooks.json),
   [guard hook](../../../plugins/agent-equipment-config/hooks/config_write_guard.py),
   [README](../../../plugins/agent-equipment-config/README.md), and repo
   [marketplace](../../../.agents/plugins/marketplace.json).
 - Required: Cross-harness plugin manifests,
-  [`plugins/agent-equipment-config/plugin.json`](../../../plugins/agent-equipment-config/plugin.json),
-  [`plugins/agent-equipment-config/.claude-plugin/plugin.json`](../../../plugins/agent-equipment-config/.claude-plugin/plugin.json),
+  [`plugins/agent-equipment-config/.claude-plugin/plugin.json`](../../../plugins/agent-equipment-config/.claude-plugin/plugin.json)
   and Claude Code repo
   [marketplace](../../../.claude-plugin/marketplace.json).
 - Required: Config routing skill,

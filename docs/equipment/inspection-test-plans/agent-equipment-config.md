@@ -29,9 +29,10 @@ bundle.
   [`tools/agent_equipment_config_mcp_server.py`](../../../tools/agent_equipment_config_mcp_server.py).
 - Cross-harness plugin bundle:
   [`plugins/agent-equipment-config/`](../../../plugins/agent-equipment-config/)
-  (`plugin.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`,
-  `.mcp.json`, `mcp/agent_equipment_config_launcher.py`, `hooks/hooks.json`,
-  `hooks/config_write_guard.py`, `skills/agent-equipment-config/SKILL.md`).
+  (`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`,
+  `.codex-plugin/mcp.json`, `mcp/agent_equipment_config_launcher.py`,
+  `hooks/hooks.json`, `hooks/config_write_guard.py`,
+  `skills/agent-equipment-config/SKILL.md`).
 - Repo marketplaces:
   [`.agents/plugins/marketplace.json`](../../../.agents/plugins/marketplace.json)
   (Codex) and
@@ -53,32 +54,45 @@ bundle.
 - Unavailable components explain why they are outside the stocked slice.
 - The Codex plugin manifest points to bundled skills, MCP config, and hooks
   with plugin-root-confined paths.
-- The bundled MCP config uses the local launcher, passes through only
-  `AGENTWORKS_ROOT`, uses Python `-I -S`, and keeps prompt approval for local-write tools.
+- The Codex bundled MCP config (`.codex-plugin/mcp.json`) stays out of Claude
+  Code's root `.mcp.json` auto-discovery slot, uses the local launcher, passes
+  through only `AGENTWORKS_ROOT`, uses Python `-I -S`, and keeps prompt
+  approval for local-write tools.
 - The plugin-local launcher runs its bundled runtime snapshot directly from any
   external non-Agentworks consumer workspace without requiring
   `AGENTWORKS_ROOT`. When `AGENTWORKS_ROOT` or an ancestor directory matches
   the server, inventory, and `agentworks` marketplace markers, it changes
   directory to that checkout for relative Config paths; otherwise it stays in
-  the caller's working directory. Before `os.execve`, it verifies that
-  `mcp/runtime/`, `mcp/runtime/tools/`, and all bundled files are regular,
-  non-symlink files contained under `mcp/`, then executes only the installed
-  runtime snapshot with `-I -S` and a minimal environment. Missing or symlinked
-  bundles fail closed; consumer or checkout Python files cannot execute.
-- The portable Agent Plugins v1.0.0 manifest (`plugin.json`), Claude Code
-  manifest (`.claude-plugin/plugin.json`), Codex manifest
-  (`.codex-plugin/plugin.json`), and standalone/bundled MCP server all declare
-  synchronized version `0.2.0`.
+  the caller's working directory. Invalid `AGENTWORKS_ROOT` values (including
+  unexpandable `~user` strings) and malformed or non-UTF-8 marketplace files
+  are ignored cleanly. Before `os.execve`, it verifies that `mcp/runtime/`,
+  `mcp/runtime/tools/`, and all bundled files are regular, non-symlink files
+  contained under `mcp/`, resolves an executable Python interpreter path
+  (failing closed if unavailable), and executes only the installed runtime
+  snapshot with `-I -S` and a minimal environment. Missing or symlinked bundles
+  fail closed; consumer or checkout Python files cannot execute.
+- The Claude Code manifest (`.claude-plugin/plugin.json`), Codex manifest
+  (`.codex-plugin/plugin.json`), and standalone/bundled MCP server
+  (`SERVER_VERSION` verified by AST without execution) all declare synchronized
+  version `0.2.0`. Portable root `plugin.json` is explicitly deferred alongside
+  Codex Agent-Plugins alignment and `#218`, and the validator rejects stray
+  root `.mcp.json` or `plugin.json` files.
+- The `PreToolUse` guard hook matches both bare and Claude Code plugin-scoped
+  MCP server names (`mcp__plugin_agent-equipment-config_agent-equipment-config__...`),
+  ignores unrelated and lookalike tools, and denies Config local-write MCP
+  calls missing `apply_authority = "operator"`.
 - External declarative schema fragments (`agentworks.config.schema-fragment.v1`)
   from `#227` resolve and validate over stdio JSON-RPC through the decoupled
   launcher from an external consumer workspace (proved with `rolecasting` and
   `real_skills_unleashed` fixtures).
-- Harness-specific claims for Codex (`0.139.0`) and Claude Code (`2.1.138`) are
-  grounded in `docs/harness-capabilities/vanilla/`; Antigravity and Pi (`1.10.0`)
-  projections explicitly note the absence of dedicated Vanilla Harness
-  Capability Profiles and do not claim `hooks/hooks.json` execution.
-- The `PreToolUse` guard hook ignores unrelated tools and denies Config
-  local-write MCP calls missing `apply_authority = "operator"`.
+- Harness-specific claims for Codex (`0.139.0`) are grounded in
+  `docs/harness-capabilities/vanilla/codex.toml`; Claude Code packaging claims
+  are grounded in official Claude Code plugin, hook, and MCP reference docs
+  (with `docs/harness-capabilities/vanilla/claude_code.toml` `2.1.138`, checked
+  `2026-05-10`, explicitly noted as unrefreshed and tracked for follow-up);
+  Antigravity and Pi (`1.10.0`) projections explicitly note the absence of
+  dedicated Vanilla Harness Capability Profiles and do not claim
+  `hooks/hooks.json` execution.
 - The routing skill is thin and links to the runtime guide, integration guide,
   and MCP tool spec instead of duplicating their contracts.
 - Repo-local CLI fallback validation passes through
@@ -176,7 +190,7 @@ separate verification for the renamed identifiers and validator.
 
 - `python3.14 tools/build_agent_equipment_config_plugin.py --check`: passed (exit 0).
 - `python3.14 tools/harness_capability_profiles.py validate --json`: passed (20/20 checks ok, exit 0).
-- `python3.14 -m unittest`: passed with 909 tests (exit 0), including external non-Agentworks consumer workspace stdio JSON-RPC tests for `rolecasting` and `real_skills_unleashed` fragments, symlink-escape refusal tests, Claude Code `${CLAUDE_PLUGIN_ROOT}` launcher tests, and cross-harness manifest validation tests.
+- `python3.14 -m unittest`: passed with 912 tests (exit 0), including external non-Agentworks consumer workspace stdio JSON-RPC tests for `rolecasting` and `real_skills_unleashed` fragments, symlink-escape refusal tests, launcher robustness tests (`~user` env root, non-UTF-8 marketplace, empty `sys.executable`, bare `python3.14` with empty env), Claude Code `${CLAUDE_PLUGIN_ROOT}` launcher tests, Claude Code plugin-scoped `PreToolUse` guard hook tests, forbidden root `.mcp.json`/`plugin.json` checks, `SERVER_VERSION` AST parity checks, and closed-world `.claude-plugin/` manifest/marketplace validation tests.
 - `python3.14 tools/validate_agentworks_integrity.py --final-closeout`: passed with 0 failed and 460 passed (exit 0).
 - `git diff --check`: passed (exit 0).
 
@@ -192,11 +206,16 @@ separate verification for the renamed identifiers and validator.
   access; non-account isolated scratch mechanics and validator checks remain in
   scope and verified.
 - Live Claude Code cross-harness review is tracked as a separate cross-harness
-  review gate before merge.
+  review gate before merge; `docs/harness-capabilities/vanilla/claude_code.toml`
+  (`2.1.138`, checked `2026-05-10`) is tracked for refresh in follow-up work.
+- Portable root `plugin.json` is deferred alongside Codex Agent-Plugins profile
+  refresh and `#218` because upstream Codex prefers root `plugin.json` over
+  `.codex-plugin/plugin.json`, hardcodes `./mcp.json`, and clears hooks without
+  `extensions["com.openai"]`.
 - Antigravity and Pi do not yet have dedicated Vanilla Harness Capability
   Profiles under `docs/harness-capabilities/vanilla/`; claims for those
-  harnesses remain scoped to verified portable manifest/skill layout, local Pi
-  CLI help (`1.10.0`), operator-configured stdio MCP, and bundled CLI fallback.
+  harnesses remain scoped to verified skill layout, local Pi CLI help
+  (`1.10.0`), operator-configured stdio MCP, and bundled CLI fallback.
 
 ## Evidence Requirements
 

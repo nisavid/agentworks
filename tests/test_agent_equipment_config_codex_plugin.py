@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -399,7 +400,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             self.write_valid_plugin_fixture(root)
             self.write_json(
                 root,
-                PLUGIN_ROOT / ".mcp.json",
+                PLUGIN_ROOT / ".codex-plugin/mcp.json",
                 {
                     "agent-equipment-config": {
                         "url": "https://example.invalid/mcp",
@@ -417,7 +418,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
                 "agent_equipment_config_codex_plugin:mcp:agent-equipment-config:default_tools_approval_mode",
                 False,
                 "default_tools_approval_mode must be prompt",
-                "plugins/agent-equipment-config/.mcp.json",
+                "plugins/agent-equipment-config/.codex-plugin/mcp.json",
             ),
             results,
         )
@@ -426,7 +427,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
                 "agent_equipment_config_codex_plugin:mcp:agent-equipment-config:unexpected",
                 False,
                 "unexpected MCP server keys: env, url",
-                "plugins/agent-equipment-config/.mcp.json",
+                "plugins/agent-equipment-config/.codex-plugin/mcp.json",
             ),
             results,
         )
@@ -435,7 +436,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
                 "agent_equipment_config_codex_plugin:mcp:agent-equipment-config:tools:config.apply",
                 False,
                 "local-write tool approval_mode must be prompt",
-                "plugins/agent-equipment-config/.mcp.json",
+                "plugins/agent-equipment-config/.codex-plugin/mcp.json",
             ),
             results,
         )
@@ -444,11 +445,11 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             self.write_valid_plugin_fixture(root)
-            mcp_config = json.loads((root / PLUGIN_ROOT / ".mcp.json").read_text(encoding="utf-8"))
+            mcp_config = json.loads((root / PLUGIN_ROOT / ".codex-plugin/mcp.json").read_text(encoding="utf-8"))
             mcp_config["agent-equipment-config"]["tools"]["future.local_write"] = {
                 "approval_mode": "approve"
             }
-            self.write_json(root, PLUGIN_ROOT / ".mcp.json", mcp_config)
+            self.write_json(root, PLUGIN_ROOT / ".codex-plugin/mcp.json", mcp_config)
 
             results = validator.validate_agent_equipment_config_codex_plugin(root)
 
@@ -457,7 +458,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
                 "agent_equipment_config_codex_plugin:mcp:agent-equipment-config:tools:unexpected",
                 False,
                 "unexpected MCP tool approval overrides: future.local_write",
-                "plugins/agent-equipment-config/.mcp.json",
+                "plugins/agent-equipment-config/.codex-plugin/mcp.json",
             ),
             results,
         )
@@ -601,7 +602,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
                 (plugin_root / directory / "json.py").write_text(
                     "raise RuntimeError('stdlib shadow executed')\n", encoding="utf-8"
                 )
-            config = json.loads((plugin_root / ".mcp.json").read_text(encoding="utf-8"))[
+            config = json.loads((plugin_root / ".codex-plugin/mcp.json").read_text(encoding="utf-8"))[
                 "agent-equipment-config"
             ]
             self.assertEqual(config["command"], "python3.14")
@@ -669,7 +670,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             self.write_valid_plugin_fixture(root)
-            path = PLUGIN_ROOT / ".mcp.json"
+            path = PLUGIN_ROOT / ".codex-plugin/mcp.json"
             config = json.loads((root / path).read_text(encoding="utf-8"))
             config["agent-equipment-config"]["args"].remove("-I")
             self.write_json(root, path, config)
@@ -935,12 +936,12 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
                 }
             )
             self.write_json(root, ".agents/plugins/marketplace.json", marketplace)
-            mcp_config = json.loads((root / PLUGIN_ROOT / ".mcp.json").read_text(encoding="utf-8"))
+            mcp_config = json.loads((root / PLUGIN_ROOT / ".codex-plugin/mcp.json").read_text(encoding="utf-8"))
             mcp_config["unreviewed"] = {
                 "command": "python3.14",
                 "args": ["./unreviewed.py"],
             }
-            self.write_json(root, PLUGIN_ROOT / ".mcp.json", mcp_config)
+            self.write_json(root, PLUGIN_ROOT / ".codex-plugin/mcp.json", mcp_config)
 
             results = validator.validate_agent_equipment_config_codex_plugin(root)
 
@@ -958,7 +959,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
                 "agent_equipment_config_codex_plugin:mcp:server_map:unexpected",
                 False,
                 "unexpected MCP server entries: unreviewed",
-                "plugins/agent-equipment-config/.mcp.json",
+                "plugins/agent-equipment-config/.codex-plugin/mcp.json",
             ),
             results,
         )
@@ -1079,20 +1080,20 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             self.write_valid_plugin_fixture(root)
-            direct_map = json.loads((root / PLUGIN_ROOT / ".mcp.json").read_text(encoding="utf-8"))
-            self.write_json(root, PLUGIN_ROOT / ".mcp.json", {"mcpServers": direct_map})
+            direct_map = json.loads((root / PLUGIN_ROOT / ".codex-plugin/mcp.json").read_text(encoding="utf-8"))
+            self.write_json(root, PLUGIN_ROOT / ".codex-plugin/mcp.json", {"mcpServers": direct_map})
 
             camel_results = validator.validate_agent_equipment_config_codex_plugin(root)
 
-            self.write_json(root, PLUGIN_ROOT / ".mcp.json", {"mcp_servers": direct_map})
+            self.write_json(root, PLUGIN_ROOT / ".codex-plugin/mcp.json", {"mcp_servers": direct_map})
             snake_results = validator.validate_agent_equipment_config_codex_plugin(root)
 
         self.assertIn(
             CheckResult(
                 "agent_equipment_config_codex_plugin:mcp:wrapper",
                 False,
-                ".mcp.json must use a direct MCP server map, not wrapper keys: mcpServers",
-                "plugins/agent-equipment-config/.mcp.json",
+                ".codex-plugin/mcp.json must use a direct MCP server map, not wrapper keys: mcpServers",
+                "plugins/agent-equipment-config/.codex-plugin/mcp.json",
             ),
             camel_results,
         )
@@ -1100,8 +1101,8 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             CheckResult(
                 "agent_equipment_config_codex_plugin:mcp:wrapper",
                 False,
-                ".mcp.json must use a direct MCP server map, not wrapper keys: mcp_servers",
-                "plugins/agent-equipment-config/.mcp.json",
+                ".codex-plugin/mcp.json must use a direct MCP server map, not wrapper keys: mcp_servers",
+                "plugins/agent-equipment-config/.codex-plugin/mcp.json",
             ),
             snake_results,
         )
@@ -1542,33 +1543,58 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             results,
         )
 
-    def test_validator_checks_portable_and_claude_manifests_and_marketplace(self):
+    def test_validator_checks_claude_manifests_marketplace_forbidden_roots_and_server_version(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             self.write_valid_plugin_fixture(root)
-            portable = json.loads((root / PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8"))
-            portable["$schema"] = "https://agent-plugins.org/schemas/9.9.9/plugin.schema.json"
-            portable["customField"] = "unrecognized"
-            self.write_json(root, PLUGIN_ROOT / "plugin.json", portable)
+
+            self.write_json(root, PLUGIN_ROOT / ".mcp.json", {"agent-equipment-config": {}})
+            self.write_json(root, PLUGIN_ROOT / "plugin.json", {"name": "agent-equipment-config"})
 
             claude = json.loads((root / PLUGIN_ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
             claude["hooks"] = "./hooks/hooks.json"
+            claude["homepage"] = 123
+            claude["license"] = ""
+            claude["keywords"] = [123]
+            claude["author"]["extra"] = "bad"
             claude["mcpServers"]["agent-equipment-config"]["args"] = [
                 "${CLAUDE_PLUGIN_ROOT}/mcp/agent_equipment_config_launcher.py"
             ]
             self.write_json(root, PLUGIN_ROOT / ".claude-plugin/plugin.json", claude)
 
             claude_market = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+            claude_market["extraTop"] = True
+            claude_market["owner"]["extraOwner"] = "bad"
             claude_market["plugins"][0]["source"] = "./plugins/missing"
+            claude_market["plugins"][0]["hooks"] = "./hooks/hooks.json"
+            claude_market["plugins"][0]["mcpServers"] = {}
+            claude_market["plugins"][0]["commands"] = []
+            claude_market["plugins"][0]["strict"] = False
             self.write_json(root, ".claude-plugin/marketplace.json", claude_market)
+
+            server_path = root / "tools/agent_equipment_config_mcp_server.py"
+            server_path.write_text(
+                server_path.read_text(encoding="utf-8").replace(
+                    'SERVER_VERSION = "0.2.0"', 'SERVER_VERSION = "0.1.0"'
+                ),
+                encoding="utf-8",
+            )
 
             results = validator.validate_agent_equipment_config_codex_plugin(root)
 
         names = {result.name for result in results if not result.ok}
-        self.assertIn("agent_equipment_config_codex_plugin:portable_manifest:$schema", names)
-        self.assertIn("agent_equipment_config_codex_plugin:portable_manifest:unexpected", names)
+        self.assertIn("agent_equipment_config_codex_plugin:forbidden_path:plugins/agent-equipment-config/.mcp.json", names)
+        self.assertIn("agent_equipment_config_codex_plugin:forbidden_path:plugins/agent-equipment-config/plugin.json", names)
+        self.assertIn("agent_equipment_config_codex_plugin:server_version", names)
         self.assertIn("agent_equipment_config_codex_plugin:claude_manifest:unexpected", names)
+        self.assertIn("agent_equipment_config_codex_plugin:claude_manifest:homepage", names)
+        self.assertIn("agent_equipment_config_codex_plugin:claude_manifest:license", names)
+        self.assertIn("agent_equipment_config_codex_plugin:claude_manifest:keywords", names)
+        self.assertIn("agent_equipment_config_codex_plugin:claude_manifest:author", names)
         self.assertIn("agent_equipment_config_codex_plugin:claude_manifest:mcpServers:agent-equipment-config", names)
+        self.assertIn("agent_equipment_config_codex_plugin:claude_marketplace:unexpected", names)
+        self.assertIn("agent_equipment_config_codex_plugin:claude_marketplace:owner", names)
+        self.assertIn("agent_equipment_config_codex_plugin:claude_marketplace:plugin:unexpected", names)
         self.assertIn("agent_equipment_config_codex_plugin:claude_marketplace:source", names)
 
     def test_live_stock_record_requires_plugin_skill_launcher_hook_and_gear_up_paths(self):
@@ -1596,10 +1622,9 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
         for relative_path in [
             ".agents/plugins/marketplace.json",
             ".claude-plugin/marketplace.json",
-            "plugins/agent-equipment-config/plugin.json",
             "plugins/agent-equipment-config/.claude-plugin/plugin.json",
             "plugins/agent-equipment-config/.codex-plugin/plugin.json",
-            "plugins/agent-equipment-config/.mcp.json",
+            "plugins/agent-equipment-config/.codex-plugin/mcp.json",
             "plugins/agent-equipment-config/mcp/agent_equipment_config_launcher.py",
             "plugins/agent-equipment-config/hooks/hooks.json",
             "plugins/agent-equipment-config/hooks/config_write_guard.py",
@@ -1613,6 +1638,8 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
                 (repo_root / relative_path).exists(),
                 f"required plugin path does not exist: {relative_path}",
             )
+        self.assertFalse((repo_root / "plugins/agent-equipment-config/.mcp.json").exists())
+        self.assertFalse((repo_root / "plugins/agent-equipment-config/plugin.json").exists())
 
 
 class AgentEquipmentConfigLauncherTests(unittest.TestCase):
@@ -1666,7 +1693,7 @@ class AgentEquipmentConfigLauncherTests(unittest.TestCase):
             nested.mkdir(parents=True)
             alias = base / "checkout-alias"
             alias.symlink_to(root, target_is_directory=True)
-            config = json.loads((installed / ".mcp.json").read_text(encoding="utf-8"))["agent-equipment-config"]
+            config = json.loads((installed / ".codex-plugin/mcp.json").read_text(encoding="utf-8"))["agent-equipment-config"]
             args = [str(installed / arg.removeprefix("./")) if arg.startswith("./") else arg
                     for arg in config["args"]]
             for env_root, cwd, python_path in [(str(root), installed, None), (str(root), installed, str(root)),
@@ -2146,6 +2173,69 @@ class AgentEquipmentConfigLauncherTests(unittest.TestCase):
             self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "0.2.0")
             self.assertTrue(responses[1]["result"]["structuredContent"]["result"]["passed"])
 
+    def test_launcher_handles_unexpandable_env_root_non_utf8_marketplace_and_empty_sys_executable(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            write_launcher_repo_markers(root)
+            launcher = load_module(
+                Path(__file__).resolve().parents[1] / LAUNCHER_PATH,
+                "config_launcher_robustness",
+            )
+
+            found = launcher.find_agentworks_root(
+                env_root="~nonexistent_user_xyz_999/foo",
+                start_dir=root,
+            )
+            self.assertEqual(root.resolve(), found)
+
+            bad_root = root / "bad_marketplace"
+            bad_root.mkdir()
+            write_launcher_repo_markers(bad_root)
+            (bad_root / ".agents/plugins/marketplace.json").write_bytes(b"\xff\xfe\xfd")
+            self.assertFalse(launcher.has_agentworks_marketplace(bad_root))
+
+            with mock.patch.object(launcher.sys, "executable", ""):
+                resolved = launcher.resolve_python_executable()
+                if Path("/proc/self/exe").exists():
+                    self.assertEqual(resolved, str(Path("/proc/self/exe").resolve(strict=True)))
+                with mock.patch.object(launcher.Path, "resolve", side_effect=OSError("missing")):
+                    self.assertIsNone(launcher.resolve_python_executable())
+                    stderr = io.StringIO()
+                    with mock.patch.object(launcher, "bundled_server_path", return_value=root / "server.py"):
+                        with mock.patch.object(launcher, "find_agentworks_root", return_value=None):
+                            with mock.patch.object(launcher.os, "execve") as execve:
+                                with mock.patch.object(launcher.sys, "stderr", stderr):
+                                    code = launcher.launch(["--stdio"])
+                    self.assertEqual(code, 2)
+                    execve.assert_not_called()
+                    self.assertIn("Python interpreter", stderr.getvalue())
+
+    def test_launcher_runs_with_bare_python_command_and_empty_env(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            installed = base / "installed"
+            shutil.copytree(repo_root / PLUGIN_ROOT, installed)
+            consumer = base / "consumer"
+            consumer.mkdir()
+            python_cmd = shutil.which("python3.14") or sys.executable
+            message = json.dumps(
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}
+            ) + "\n"
+            result = subprocess.run(
+                [python_cmd, "-I", "-S", str(installed / "mcp/agent_equipment_config_launcher.py")],
+                cwd=consumer,
+                env={},
+                input=message,
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            response = json.loads(result.stdout.strip())
+            self.assertEqual(response["result"]["serverInfo"]["version"], "0.2.0")
+
 
 class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
     def test_installed_hook_ignores_checkout_python_startup_code(self):
@@ -2273,6 +2363,110 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
 
         self.assertIsNone(allowed)
         self.assertIsNone(ignored)
+
+    def test_hook_handles_claude_code_plugin_scoped_write_tools_and_matcher_regex(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        hook = self.load_hook()
+        hooks_data = json.loads((repo_root / PLUGIN_ROOT / "hooks/hooks.json").read_text(encoding="utf-8"))
+        matcher = hooks_data["hooks"]["PreToolUse"][0]["matcher"]
+        command = hooks_data["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+        scoped_write_tools = [
+            "mcp__plugin_agent-equipment-config_agent-equipment-config__config_apply",
+            "mcp__plugin_agent-equipment-config_agent-equipment-config__config.apply",
+            "mcp__plugin_agent-equipment-config_agent-equipment-config__migrate_config_apply",
+            "mcp__plugin_agent-equipment-config_agent-equipment-config__migrate.config_apply",
+        ]
+        for tool_name in scoped_write_tools:
+            with self.subTest(tool_name=tool_name):
+                self.assertIsNotNone(re.fullmatch(matcher, tool_name), f"matcher missed {tool_name}")
+                denied = hook.evaluate(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": tool_name,
+                        "tool_input": {},
+                    }
+                )
+                self.assertEqual("deny", denied["hookSpecificOutput"]["permissionDecision"])
+                allowed = hook.evaluate(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": tool_name,
+                        "tool_input": {"apply_authority": "operator"},
+                    }
+                )
+                self.assertIsNone(allowed)
+
+        for non_matching in [
+            "mcp__plugin_other_agent-equipment-config__config_apply",
+            "mcp__plugin_agent-equipment-config_other__config_apply",
+            "mcp__plugin_agent-equipment-config_agent-equipment-config__config_resolve",
+            "mcp__other_agent_equipment_config__config.apply",
+        ]:
+            with self.subTest(non_matching=non_matching):
+                self.assertIsNone(re.fullmatch(matcher, non_matching), f"matcher overmatched {non_matching}")
+                self.assertIsNone(
+                    hook.evaluate(
+                        {
+                            "hook_event_name": "PreToolUse",
+                            "tool_name": non_matching,
+                            "tool_input": {},
+                        }
+                    )
+                )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            installed = Path(tmpdir) / "installed plugin"
+            shutil.copytree(repo_root / PLUGIN_ROOT, installed)
+            for payload, expects_denial in [
+                (
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__config_apply",
+                        "tool_input": {},
+                    },
+                    True,
+                ),
+                (
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__migrate.config_apply",
+                        "tool_input": {"apply_authority": "operator"},
+                    },
+                    False,
+                ),
+                (
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "mcp__plugin_other_agent-equipment-config__config_apply",
+                        "tool_input": {},
+                    },
+                    False,
+                ),
+            ]:
+                with self.subTest(subprocess_payload=payload):
+                    result = subprocess.run(
+                        command,
+                        shell=True,
+                        cwd=tmpdir,
+                        env={
+                            "PATH": str(Path(sys.executable).parent) + os.pathsep + os.defpath,
+                            "CLAUDE_PLUGIN_ROOT": str(installed),
+                        },
+                        input=json.dumps(payload),
+                        text=True,
+                        capture_output=True,
+                        timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    if expects_denial:
+                        self.assertEqual(
+                            json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"],
+                            "deny",
+                        )
+                    else:
+                        self.assertEqual(result.stdout, "")
 
     def test_hook_ignores_lookalike_config_server_name(self):
         hook = self.load_hook()

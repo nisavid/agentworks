@@ -11,6 +11,8 @@ diff, onboarding, migration preview, or reviewed local Config writes.
 
 ## Route
 
+When working inside an Agentworks checkout, consult these reference documents:
+
 1. Read `docs/equipment/agent-equipment-config.md` for runtime behavior,
    boundaries, external schema fragments, and CLI commands.
 2. Read `docs/equipment/agent-equipment-config-integration.md` before wiring
@@ -40,10 +42,14 @@ CLI `--schema-fragment <path>`) explicitly:
   when shared Config is absent or narrowed for one session.
 - **Workspace-relative vs. absolute paths:** workspace-relative `layer_paths`
   and `fragment_paths` resolve when the MCP server inherits the consumer
-  workspace working directory (such as Claude Code, Pi, or standalone CLI/MCP).
-  Pass absolute paths when a host launches MCP from a plugin cache directory
-  without changing working directory (such as Codex `.mcp.json` outside an
-  Agentworks checkout).
+  workspace working directory (such as Claude Code, Pi, Antigravity, or
+  standalone CLI/MCP), provided `AGENTWORKS_ROOT` is not exported to a marked
+  Agentworks checkout in the parent environment (if `AGENTWORKS_ROOT` points to
+  a marked Agentworks checkout, the launcher changes directory to that checkout;
+  unset `AGENTWORKS_ROOT` or pass absolute paths in external workspaces). Also
+  pass absolute paths when a host launches MCP from a plugin cache directory
+  without changing working directory (such as Codex `.codex-plugin/mcp.json`
+  outside an Agentworks checkout).
 
 External equipment dependency declarations, compatibility checks, and install or
 upgrade authority are tracked separately in Agentworks `#218`; when shared
@@ -56,8 +62,9 @@ operations while shaping the work.
 
 Use `config.apply` or `migrate.config_apply` only when a reviewed plan is ready
 and the call includes `apply_authority = "operator"`. Harnesses that load
-`hooks/hooks.json` (Codex and Claude Code) deny those local-write MCP calls in
-`PreToolUse` when that authority is missing; the runtime itself enforces
+`hooks/hooks.json` (Codex and Claude Code, including Claude Code's
+plugin-scoped MCP tool names) deny those local-write MCP calls in `PreToolUse`
+when that authority is missing; the runtime itself enforces
 `apply_authority = "operator"` across every harness.
 
 ## Boundaries

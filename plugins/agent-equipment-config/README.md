@@ -11,11 +11,11 @@ One plugin tree (`plugins/agent-equipment-config/`) serves multiple harnesses:
 
 | Surface | Manifest / Wiring | Verified basis and boundaries |
 | --- | --- | --- |
-| Portable Agent Plugins v1.0.0 | `plugin.json` (`$schema`: `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json`) + `skills/agent-equipment-config/SKILL.md` | Strict v1.0.0 core metadata with zero custom top-level keys and no unratified `extensions` block (reserved for `#218`). Clients that pin v1.0.0 reject unrecognized `$schema` versions; Agent Plugins v1.1.0 (`mcp.json`/`hooks.json`) adoption is deferred until target clients accept `1.1.0`. |
-| Claude Code | `.claude-plugin/marketplace.json` + `plugins/agent-equipment-config/.claude-plugin/plugin.json` (inline `mcpServers` using `${CLAUDE_PLUGIN_ROOT}` and `-I -S`), auto-discovered `skills/` and `hooks/hooks.json` | Grounded in `docs/harness-capabilities/vanilla/claude_code.toml` (`2.1.138`). Omits default `hooks` and `skills` keys in `.claude-plugin/plugin.json` so Claude Code auto-discovers them without duplicate-hook errors. User-home installation requires separate operator confirmation. |
-| Codex | `.agents/plugins/marketplace.json` + `plugins/agent-equipment-config/.codex-plugin/plugin.json` + direct `.mcp.json` server map + `hooks/hooks.json` | Grounded in `docs/harness-capabilities/vanilla/codex.toml` (`0.139.0`). `.mcp.json` keeps the locally verified direct server map, `cwd: "."`, `-I -S`, `env_vars: ["AGENTWORKS_ROOT"]`, and prompt approval overrides. Account-backed Codex live review is deferred awaiting regaining ChatGPT access; non-account scratch mechanics and integrity checks remain verified. |
-| Antigravity | Portable `plugin.json` + `skills/agent-equipment-config/SKILL.md`; operator-configured stdio MCP or bundled CLI fallback | No dedicated Vanilla Harness Capability Profile exists yet in `docs/harness-capabilities/vanilla/`. Wire MCP via an operator-managed server entry running `python3.14 -I -S <installed-plugin-root>/mcp/agent_equipment_config_launcher.py`, or use the bundled CLI fallback. Does not claim `hooks/hooks.json` execution. |
+| Claude Code | `.claude-plugin/marketplace.json` + `plugins/agent-equipment-config/.claude-plugin/plugin.json` (inline `mcpServers` using `${CLAUDE_PLUGIN_ROOT}` and `-I -S`), auto-discovered `skills/` and `hooks/hooks.json` | Grounded in official Claude Code plugin, hook, and MCP reference docs (`code.claude.com/docs/en/plugins-reference`, `code.claude.com/docs/en/hooks`, `code.claude.com/docs/en/mcp`). Note: `docs/harness-capabilities/vanilla/claude_code.toml` (`2.1.138`, checked `2026-05-10`) has not been refreshed yet and is tracked for follow-up. Omits default `hooks` and `skills` keys in `.claude-plugin/plugin.json` so Claude Code auto-discovers them without duplicate-hook errors; keeps Codex's dialect MCP map out of root `.mcp.json`. Live Claude Code cross-harness verification is tracked before merge; user-home installation requires separate operator confirmation. |
+| Codex | `.agents/plugins/marketplace.json` + `plugins/agent-equipment-config/.codex-plugin/plugin.json` + `.codex-plugin/mcp.json` direct server map + `hooks/hooks.json` | Grounded in `docs/harness-capabilities/vanilla/codex.toml` (`0.139.0`). `.codex-plugin/mcp.json` keeps the locally verified direct server map, `cwd: "."`, `-I -S`, `env_vars: ["AGENTWORKS_ROOT"]`, and prompt approval overrides without occupying Claude Code's root `.mcp.json` auto-discovery slot. Account-backed Codex live review is deferred awaiting regaining ChatGPT access; non-account scratch mechanics and integrity checks remain verified. |
+| Antigravity | `skills/agent-equipment-config/SKILL.md`; operator-configured stdio MCP or bundled CLI fallback | No dedicated Vanilla Harness Capability Profile exists yet in `docs/harness-capabilities/vanilla/`. Wire MCP via an operator-managed server entry running `python3.14 -I -S <installed-plugin-root>/mcp/agent_equipment_config_launcher.py`, or use the bundled CLI fallback. Does not claim `hooks/hooks.json` execution. |
 | Pi | `--skill <installed-plugin-root>/skills/agent-equipment-config` (or `pi install <source> [-l]`), `pi mcp add`, or bundled CLI fallback | No dedicated Vanilla Harness Capability Profile exists yet in `docs/harness-capabilities/vanilla/`; projection is grounded in local `pi 1.10.0` CLI help. Register stdio MCP in a trusted project with `pi mcp add agent-equipment-config -l -- python3.14 -I -S <installed-plugin-root>/mcp/agent_equipment_config_launcher.py`, or use the bundled CLI fallback under `--no-mcp`. Does not claim `hooks/hooks.json` execution. |
+| Portable Agent Plugins root `plugin.json` | Deferred (not shipped in `0.2.0`) | Deferred alongside Codex Agent-Plugins profile refresh and `#218`: upstream Codex prefers a root `plugin.json` over `.codex-plugin/plugin.json`, hardcodes `./mcp.json`, and clears hooks without `extensions["com.openai"]`, which would break Codex MCP and hook discovery if shipped prematurely. |
 
 Do not copy secrets into plugin files. Live installation into user harness
 homes requires separate operator confirmation outside repository changes.
@@ -35,11 +35,14 @@ under `mcp/runtime/tools/` (`__init__.py`, `agent_equipment_config.py`, and
   ancestor directory matches the Agentworks checkout markers
   (`tools/agent_equipment_config_mcp_server.py`, `inventory/equipment.toml`,
   and `.agents/plugins/marketplace.json`), the launcher changes directory to
-  that checkout for relative Config paths.
+  that checkout for relative Config paths. Invalid `AGENTWORKS_ROOT` values
+  (including unexpandable `~user` strings) and malformed or non-UTF-8
+  marketplace files are safely ignored.
 - **Closed-world code isolation:** checkout or consumer workspace files never
   supply executable Python code. The launcher validates that `mcp/runtime/`,
   `mcp/runtime/tools/`, and every bundled file exist as regular, non-symlink
-  files contained under `mcp/` before calling `os.execve` with `-I -S` and a
+  files contained under `mcp/`, resolves an executable Python interpreter path
+  (failing closed if unavailable), and calls `os.execve` with `-I -S` and a
   minimal environment (`{}` when `AGENTWORKS_ROOT` is unset; `AGENTWORKS_ROOT`
   only when set). Missing or symlinked runtime files fail closed with exit code
   `2`.
@@ -52,11 +55,12 @@ python3.14 tools/build_agent_equipment_config_plugin.py
 python3.14 tools/build_agent_equipment_config_plugin.py --check
 ```
 
-Repository validation requires byte parity with the canonical sources and
-rejects extra entries in both runtime directories. Ordinary `__pycache__`
-directories are ignored; symlinks and files with that name are rejected. Update
-or reinstall the plugin to adopt a new runtime snapshot; switching branches or
-editing a checkout does not change an already installed plugin's code.
+Repository validation requires byte parity with the canonical sources, checks
+`SERVER_VERSION` AST parity against `0.2.0`, and rejects extra entries in both
+runtime directories. Ordinary `__pycache__` directories are ignored; symlinks
+and files with that name are rejected. Update or reinstall the plugin to adopt
+a new runtime snapshot; switching branches or editing a checkout does not
+change an already installed plugin's code.
 
 ## Caller-Side Layer, Fragment, and CLI Fallback Conventions
 
@@ -72,9 +76,10 @@ The core Config engine stays 100% explicit-load. Callers and harnesses supply:
   and/or explicit `fragment_paths` (`.json` or `.toml` descriptors conforming to
   `agentworks.config.schema-fragment.v1`). Use workspace-relative paths when
   the MCP server inherits the consumer workspace `cwd` (Claude Code, Pi,
-  standalone server), and absolute paths when a host launches MCP from a plugin
-  cache directory without changing `cwd` (such as Codex `.mcp.json` outside an
-  Agentworks checkout).
+  Antigravity, or standalone server) and `AGENTWORKS_ROOT` is not exported to a
+  marked Agentworks checkout; pass absolute paths when `AGENTWORKS_ROOT` is set
+  or when a host launches MCP from a plugin cache directory without changing
+  `cwd` (such as Codex `.codex-plugin/mcp.json` outside an Agentworks checkout).
 
 When MCP is unavailable or disabled, invoke the bundled CLI directly from any
 workspace:
@@ -95,9 +100,12 @@ or upgrade authority are tracked separately in Agentworks `#218`.
 `hooks/hooks.json` registers a `PreToolUse` command hook through
 `python3.14 -I -S "${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/config_write_guard.py"`.
 The isolation flags exclude ambient import paths and site startup code, and the
-quoted path is safe for plugin cache paths containing whitespace. The hook
-ignores unrelated MCP tools and denies Agent Equipment Config local-write MCP
-calls unless `apply_authority = "operator"` is present in the tool input.
+quoted path is safe for plugin cache paths containing whitespace. Both the
+`hooks.json` matcher and `config_write_guard.py` match bare MCP server names
+(`mcp__agent-equipment-config__...`) and Claude Code plugin-scoped MCP server
+names (`mcp__plugin_agent-equipment-config_agent-equipment-config__...`). The
+hook ignores unrelated MCP tools and denies Agent Equipment Config local-write
+MCP calls unless `apply_authority = "operator"` is present in the tool input.
 
 Hook trust and MCP approval prompts remain host policy surfaces. Codex and
 Claude Code load `hooks/hooks.json` natively; harnesses without a verified
