@@ -201,12 +201,14 @@ environment resolves only its own root variable:
 
 - Claude Code auto-discovers `hooks/hooks.json`, invoking
   `python3.14 -I -S -B "${CLAUDE_PLUGIN_ROOT}/hooks/config_write_guard.py"`
-  inside a 5-second command timeout wrapper (`|| exit 2`) with a 10-second hook
-  timeout.
+  inside a 5-second command timeout wrapper (`|| exit 2`) where the `timeout`
+  command exists (otherwise only the guard's own alarm applies), with a
+  10-second hook timeout.
 - Codex loads `.codex-plugin/hooks.json` (via `.codex-plugin/plugin.json`),
   invoking `python3.14 -I -S -B "${PLUGIN_ROOT}/hooks/config_write_guard.py"`
-  inside a 5-second command timeout wrapper (`|| exit 2`) with a 10-second hook
-  timeout.
+  inside a 5-second command timeout wrapper (`|| exit 2`) where the `timeout`
+  command exists (otherwise only the guard's own alarm applies), with a
+  10-second hook timeout.
 
 The isolation flags exclude ambient import paths, site startup code, and
 bytecode cache writes, and the quoted path is safe for plugin cache paths
@@ -218,9 +220,10 @@ ignores unrelated MCP tools, fails closed with `permissionDecision: "deny"` on
 invalid input, over-length targets (`> 200` characters), disallowed control,
 format, bidi, zero-width, or non-printable characters, `migrate.config_apply`
 calls with more than 5 `layer_paths`, or whenever `apply_authority = "operator"`
-is absent. Missing interpreters, crashes, and internal 4-second or wrapper
-5-second timeouts all fail closed with exit code `2` before the 10-second hook
-timeout. When `apply_authority = "operator"` is present and inputs are valid,
+is absent. Missing interpreters, crashes, and internal 4-second timeouts (plus wrapper
+5-second timeouts where the `timeout` command exists; otherwise only the
+guard's own alarm applies) fail closed with exit code `2` before the 10-second
+hook timeout. When `apply_authority = "operator"` is present and inputs are valid,
 the guard returns `permissionDecision: "ask"` naming the tool, target or
 targets, and either the supplied `policy_layers` count (or an explicit note
 that no policy layers were supplied) for `config.apply` or the target count for
