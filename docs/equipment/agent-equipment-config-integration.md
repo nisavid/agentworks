@@ -327,14 +327,18 @@ working directory. Invalid `AGENTWORKS_ROOT` values (such as unexpandable
 In every case it validates that `mcp/runtime/`, `mcp/runtime/tools/`, and all
 three bundled files exist as regular, symlink-free files under `mcp/`, resolves
 an executable Python interpreter path (failing closed if unavailable), and
-executes only the installed snapshot with Python `-I -S` and a minimal
+executes only the bundled snapshot with Python `-I -S` and a minimal
 environment (`{}` when `AGENTWORKS_ROOT` is unset; `AGENTWORKS_ROOT` only when
-set). Consumer or checkout Python files never run. Keep behavior in the
-canonical runtime and server, then refresh the plugin snapshot with
+set). Consumer workspace files and canonical `tools/` checkout files outside
+the plugin bundle never run. Keep behavior in the canonical runtime and server,
+then refresh the plugin snapshot with
 `python3.14 tools/build_agent_equipment_config_plugin.py`. Repository
-validation checks byte parity and `SERVER_VERSION` AST parity (`0.2.0`);
-installed plugins adopt runtime changes only after an explicit plugin update or
-reinstall.
+validation checks byte parity and `SERVER_VERSION` AST parity (`0.2.0`). For
+installs that run from a cached copy (such as GitHub marketplace installs),
+editing or switching a checkout does not change installed code and the plugin
+adopts runtime changes only after an explicit plugin update or reinstall; when
+a marketplace is added from a local folder path in Claude Code, Claude Code
+loads the plugin files in place from that checkout at session start.
 
 ### Caller-side layer, fragment, and CLI-fallback conventions
 
@@ -351,11 +355,19 @@ to Config:
   when shared Config is absent or narrowed for one session.
 - **Workspace-relative vs. absolute `layer_paths` and `fragment_paths`:**
   workspace-relative paths resolve when the MCP server inherits the consumer
-  workspace `cwd` (Claude Code, Pi, Antigravity, standalone server, or direct
-  CLI), `AGENTWORKS_ROOT` is not exported to a marked Agentworks checkout in
-  the parent shell environment, and the consumer workspace does not sit inside
-  a marked Agentworks checkout ancestor. If `AGENTWORKS_ROOT` points to a
-  marked Agentworks checkout—or if the consumer workspace sits inside a marked
+  workspace `cwd` (Pi, Antigravity, standalone server, direct CLI, or a Claude
+  Code session whose working directory has not changed), `AGENTWORKS_ROOT` is
+  not exported to a marked Agentworks checkout in the parent shell environment,
+  and the consumer workspace does not sit inside a marked Agentworks checkout
+  ancestor. In Claude Code, the MCP server starts once in the initial session
+  directory: when a session later enters a worktree (`EnterWorktree`) or runs a
+  worktree-isolated subagent, workspace-relative paths still resolve against
+  the original checkout rather than the worktree (a write can land in the
+  original checkout and report success; starting with `claude --worktree <name>`
+  is fine because the server starts inside the worktree). Pass **absolute
+  paths** in Claude Code—especially after entering a worktree mid-session or in
+  worktree-isolated subagents. If `AGENTWORKS_ROOT` points to a marked
+  Agentworks checkout—or if the consumer workspace sits inside a marked
   Agentworks checkout even when `AGENTWORKS_ROOT` is unset—the launcher selects
   and changes directory to that Agentworks checkout; pass absolute paths (and
   unset `AGENTWORKS_ROOT` where applicable) in those cases. Also pass absolute

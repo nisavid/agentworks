@@ -11,7 +11,17 @@ diff, onboarding, migration preview, or reviewed local Config writes.
 
 ## Route
 
-When working inside an Agentworks checkout, consult these reference documents:
+Prefer the `agent-equipment-config` MCP server when your harness exposes it
+(Claude Code, Codex, Antigravity, Pi, or another MCP-capable client). When MCP
+is unavailable, fall back to the fluent CLI:
+
+- From an installed plugin in any workspace:
+  `python3.14 -I -S <plugin-root>/mcp/runtime/tools/agent_equipment_config.py <operation> ...`
+- From an Agentworks checkout:
+  `python3.14 tools/agent_equipment_config.py <operation> ...`
+
+When working inside an Agentworks checkout, also consult these reference
+documents:
 
 1. Read `docs/equipment/agent-equipment-config.md` for runtime behavior,
    boundaries, external schema fragments, and CLI commands.
@@ -19,13 +29,6 @@ When working inside an Agentworks checkout, consult these reference documents:
    Config into a harness, plugin, hook, skill, script, or MCP workflow.
 3. Read `specs/agent-equipment-config/mcp-tools.md` before using or changing
    MCP tool contracts.
-4. Prefer the `agent-equipment-config` MCP server when your harness exposes it
-   (Claude Code, Codex, Antigravity, Pi, or another MCP-capable client). When
-   MCP is unavailable, fall back to the fluent CLI:
-   - From an installed plugin in any workspace:
-     `python3.14 -I -S <plugin-root>/mcp/runtime/tools/agent_equipment_config.py <operation> ...`
-   - From an Agentworks checkout:
-     `python3.14 tools/agent_equipment_config.py <operation> ...`
 
 ## Explicit-Load & Path Conventions
 
@@ -42,14 +45,18 @@ CLI `--schema-fragment <path>`) explicitly:
   when shared Config is absent or narrowed for one session.
 - **Workspace-relative vs. absolute paths:** workspace-relative `layer_paths`
   and `fragment_paths` resolve when the MCP server inherits the consumer
-  workspace working directory (Claude Code, Pi, Antigravity, or standalone
-  CLI/MCP), `AGENTWORKS_ROOT` is not exported to a marked Agentworks checkout,
-  and the workspace is not nested inside a marked Agentworks checkout ancestor
-  (either condition causes the launcher to `chdir` to that Agentworks checkout,
-  so pass absolute paths—and unset `AGENTWORKS_ROOT` where applicable). Also
-  pass absolute paths when a host launches MCP from a plugin cache directory
-  without changing working directory (such as Codex `.codex-plugin/mcp.json`
-  outside an Agentworks checkout).
+  workspace `cwd`, `AGENTWORKS_ROOT` is not exported to a marked Agentworks
+  checkout, and the workspace is not nested inside a marked Agentworks checkout
+  ancestor (otherwise the launcher `chdir`s to that checkout). Pass **absolute
+  paths** in Claude Code—especially after entering a worktree mid-session
+  (`EnterWorktree`) or in worktree-isolated subagents—because Claude Code
+  starts the MCP server once in the initial session directory, so relative
+  paths resolve against the original checkout (a write can land in the original
+  checkout and report success; `claude --worktree <name>` is fine because the
+  server starts inside the worktree). Also pass absolute paths when
+  `AGENTWORKS_ROOT` is set, inside an Agentworks checkout ancestor, or when a
+  host launches MCP from a plugin cache directory without changing `cwd` (such
+  as Codex `.codex-plugin/mcp.json` outside an Agentworks checkout).
 
 External equipment dependency declarations, compatibility checks, and install or
 upgrade authority are tracked separately in Agentworks `#218`; when shared

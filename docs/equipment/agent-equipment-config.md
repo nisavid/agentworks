@@ -94,10 +94,13 @@ ancestor directory matches the Agentworks checkout markers
 (`tools/agent_equipment_config_mcp_server.py`, `inventory/equipment.toml`, and
 `.agents/plugins/marketplace.json`), it changes directory to that checkout, and
 otherwise stays in the caller's working directory. It validates that the
-bundled runtime is complete and symlink-free, then executes only the installed
-snapshot with Python `-I -S` and a minimal environment. Checkout or consumer
-workspace edits do not change installed code; update or reinstall the plugin to
-adopt a new snapshot. Its guard hook denies Config local-write MCP calls that
+bundled runtime is complete and symlink-free, then executes only the bundled
+snapshot with Python `-I -S` and a minimal environment. For installs that run
+from a cached copy (such as GitHub marketplace installs), editing or switching
+a checkout does not change installed code; update or reinstall the plugin to
+adopt a new snapshot. When a marketplace is added from a local folder path in
+Claude Code, Claude Code loads the plugin files in place from that checkout at
+session start. Its guard hook denies Config local-write MCP calls that
 omit `apply_authority = "operator"` in harnesses that load `hooks/hooks.json`
 (Codex and Claude Code, including Claude Code's plugin-scoped MCP tool names),
 while the runtime enforces `apply_authority = "operator"` across every harness.

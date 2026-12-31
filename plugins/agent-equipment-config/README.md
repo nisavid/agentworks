@@ -20,6 +20,34 @@ One plugin tree (`plugins/agent-equipment-config/`) serves multiple harnesses:
 Do not copy secrets into plugin files. Live installation into user harness
 homes requires separate operator confirmation outside repository changes.
 
+## Claude Code Installation and Prerequisites
+
+**Prerequisite:** `python3.14` must be installed and available on `PATH` before
+starting Claude Code with this plugin. Both the MCP launcher and the
+`PreToolUse` write-guard hook invoke `python3.14`. If `python3.14` is missing
+or the MCP server fails to start, Claude Code skips reconnecting to the failed
+MCP server for 15 minutes after a connection failure.
+
+Install from the GitHub marketplace (runs from Claude Code's cached plugin
+copy):
+
+```bash
+claude plugin marketplace add nisavid/agentworks
+claude plugin install agent-equipment-config@agentworks
+```
+
+Update an existing cached install after a new plugin version is published:
+
+```bash
+claude plugin marketplace update agentworks
+claude plugin update agent-equipment-config@agentworks
+```
+
+For local plugin development against a checkout, registering the checkout path
+with `claude plugin marketplace add <local-checkout-path>` loads the plugin
+files in place from that checkout at session start rather than from a cached
+copy.
+
 ## MCP Runtime and Workspace-Aware Launcher
 
 The launcher (`./mcp/agent_equipment_config_launcher.py`) runs with Python
@@ -38,8 +66,9 @@ under `mcp/runtime/tools/` (`__init__.py`, `agent_equipment_config.py`, and
   that checkout for relative Config paths. Invalid `AGENTWORKS_ROOT` values
   (including unexpandable `~user` strings) and malformed or non-UTF-8
   marketplace files are safely ignored.
-- **Closed-world code isolation:** checkout or consumer workspace files never
-  supply executable Python code. The launcher validates that `mcp/runtime/`,
+- **Closed-world code isolation:** consumer workspace files and canonical
+  `tools/` checkout files outside the plugin bundle never supply executable
+  Python code. The launcher validates that `mcp/runtime/`,
   `mcp/runtime/tools/`, and every bundled file exist as regular, non-symlink
   files contained under `mcp/`, resolves an executable Python interpreter path
   (failing closed if unavailable), and calls `os.execve` with `-I -S` and a
@@ -47,8 +76,12 @@ under `mcp/runtime/tools/` (`__init__.py`, `agent_equipment_config.py`, and
   only when set). Missing or symlinked runtime files fail closed with exit code
   `2`.
 
-When the canonical Config engine or server changes, refresh the snapshot before
-publishing the plugin:
+When the canonical Config engine or server changes, bump the synchronized
+plugin version across the plugin manifests
+(`.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`) and MCP
+`SERVER_VERSION` (`tools/agent_equipment_config_mcp_server.py`) so
+`claude plugin update` installs the new build rather than reporting the plugin
+as already current, then refresh and verify the snapshot before publishing:
 
 ```bash
 python3.14 tools/build_agent_equipment_config_plugin.py
@@ -56,11 +89,15 @@ python3.14 tools/build_agent_equipment_config_plugin.py --check
 ```
 
 Repository validation requires byte parity with the canonical sources, checks
-`SERVER_VERSION` AST parity against `0.2.0`, and rejects extra entries in both
-runtime directories. Ordinary `__pycache__` directories are ignored; symlinks
-and files with that name are rejected. Update or reinstall the plugin to adopt
-a new runtime snapshot; switching branches or editing a checkout does not
-change an already installed plugin's code.
+`SERVER_VERSION` AST parity against the manifest version (`0.2.0`), and rejects
+extra entries in both runtime directories. Ordinary `__pycache__` directories
+are ignored; symlinks and files with that name are rejected. For installs that
+run from a cached plugin copy (such as GitHub marketplace installs), switching
+branches or editing a checkout does not change the installed plugin's code—bump
+the version, refresh the snapshot, and update or reinstall the plugin to adopt
+changes. By contrast, when a marketplace is added from a local folder path in
+Claude Code, Claude Code loads the plugin files in place from that checkout at
+session start.
 
 ## Caller-Side Layer, Fragment, and CLI Fallback Conventions
 
@@ -74,12 +111,53 @@ The core Config engine stays 100% explicit-load. Callers and harnesses supply:
   when shared Config is absent or narrowed for one session.
 - **Declarative schema fragments:** built-in `fragments` (`["issue_tracker_ops"]`)
   and/or explicit `fragment_paths` (`.json` or `.toml` descriptors conforming to
-  `agentworks.config.schema-fragment.v1`). Use workspace-relative paths when
-  the MCP server inherits the consumer workspace `cwd` (Claude Code, Pi,
-  Antigravity, or standalone server) and `AGENTWORKS_ROOT` is not exported to a
-  marked Agentworks checkout; pass absolute paths when `AGENTWORKS_ROOT` is set
-  or when a host launches MCP from a plugin cache directory without changing
-  `cwd` (such as Codex `.codex-plugin/mcp.json` outside an Agentworks checkout).
+  `agentworks.config.schema-fragment.v1`; see the full format specification in
+  [specs/agent-equipment-config/README.md](https://github.com/nisavid/agentworks/blob/main/specs/agent-equipment-config/README.md)).
+  MCP collapses fragment-load errors to `invalid schema fragment`; when
+  debugging a malformed fragment, run the bundled CLI below to get detailed
+  file and field diagnostics.
+- **Workspace-relative vs. absolute paths:** workspace-relative `layer_paths`
+  and `fragment_paths` resolve when the MCP server inherits the consumer
+  workspace `cwd` (Pi, Antigravity, standalone server, or a Claude Code session
+  whose working directory has not changed), `AGENTWORKS_ROOT` is not exported
+  to a marked Agentworks checkout, and the workspace is not nested inside a
+  marked Agentworks checkout ancestor. In Claude Code, the MCP server starts
+  once in the initial session directory: when a session later enters a worktree
+  (`EnterWorktree`) or runs a worktree-isolated subagent, workspace-relative
+  paths still resolve against the original checkout rather than the worktree (a
+  write can land in the original checkout and report success; starting with
+  `claude --worktree <name>` is fine because the server starts inside the
+  worktree). Pass **absolute paths** in Claude Code—especially after entering a
+  worktree mid-session or in worktree-isolated subagents—as well as when
+  `AGENTWORKS_ROOT` is set to a marked Agentworks checkout, inside an
+  Agentworks checkout ancestor, or when a host launches MCP from a plugin cache
+  directory without changing `cwd` (such as Codex `.codex-plugin/mcp.json`
+  outside an Agentworks checkout).
+
+Minimal `agentworks.config.schema-fragment.v1` example (`.json`):
+
+```json
+{
+  "schema_version": "agentworks.config.schema-fragment.v1",
+  "namespace": "my_equipment",
+  "version": 1,
+  "description": "Example declarative schema fragment.",
+  "fields": {
+    "mode": {
+      "type": "string",
+      "required": true,
+      "enum": ["dry-run", "execute"],
+      "description": "Execution mode."
+    },
+    "api_token": {
+      "type": "object",
+      "required": false,
+      "secret_reference": true,
+      "description": "Provider-owned secret reference."
+    }
+  }
+}
+```
 
 When MCP is unavailable or disabled, invoke the bundled CLI directly from any
 workspace:
