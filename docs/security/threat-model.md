@@ -178,8 +178,9 @@ equipment, and transient scan artifacts are instance-scoped evidence.
   plugin root forbidden for launcher-started MCP—direct CLI execution with
   `--allowed-root` does not supply `--forbid-write-root`—and atomic no-replace
   creation for `create-layer`) after caller intent marker
-  `apply_authority = "operator"` paired with operator confirmation (or CLI
-  operator execution), trusted provenance, usable projected Config across
+  `apply_authority = "operator"`, which the runtime checks only as a string.
+  The host must enforce operator confirmation (or CLI operator execution).
+  Writes also require trusted provenance, usable projected Config across
   supplied `layer_paths`, and final precondition checks.
 - Config runtime -> MCP surface: `mcp_tool_definitions()` and
   `call_mcp_tool()` expose typed parity for Config read, authoring,
@@ -352,7 +353,7 @@ projection of private or stale security evidence.
 | --- | --- | --- | --- | --- |
 | Agentworks Integrity Validation | `python3.14 tools/validate_agentworks_integrity.py` | Reviewed repo files -> validation decision | Reads Markdown/TOML/Python/TypeScript structure and validates path/link/status boundaries. | `tools/validate_agentworks_integrity.py` |
 | Agent Equipment Config CLI/runtime | `tools/agent_equipment_config.py` CLI or Python import | Caller-supplied config paths/fragments/plans -> policy decision or local Config write | Explicit-load contract; no discovery; source writes are limited to migration apply and reviewed plan-artifact apply. | `tools/agent_equipment_config.py`, `docs/equipment/agent-equipment-config.md` |
-| Config MCP parity helpers | `mcp_tool_definitions()` and `call_mcp_tool()` | MCP caller arguments -> typed Config operation | Closed-world schemas, caller intent marker `apply_authority` paired with operator confirmation, operator-anchored write-target containment, and apply-time `layer_paths` policy evaluation govern local write operations. | `tools/agent_equipment_config.py`, `specs/agent-equipment-config/mcp-tools.md` |
+| Config MCP parity helpers | `mcp_tool_definitions()` and `call_mcp_tool()` | MCP caller arguments -> typed Config operation | Closed-world schemas and operator-anchored write-target containment govern local write operations. The caller intent marker `apply_authority` is checked only as the string `"operator"`; the host must enforce operator confirmation, and the runtime does not verify it. Apply-time `layer_paths` policy evaluation also applies. | `tools/agent_equipment_config.py`, `specs/agent-equipment-config/mcp-tools.md` |
 | Issue Tracker Ops | `tools/issue_tracker_ops.py` CLI | Local command -> authenticated GitHub API read or mutation; Config preflight gates mutation-capable operations. | Defaults reads and writes to dry-run; `--execute` crosses network/auth boundary. | `tools/issue_tracker_ops.py`, `docs/agents/issue-tracker.md` |
 | Harness Capability Profile Manager Core | `tools/harness_capability_profiles.py` CLI | Scout/plan/replacement paths -> canonical profile writes | Root-relative path validation, symlink rejection, allowed mutation target checks. | `tools/harness_capability_profiles.py`, `specs/vanilla-harness-capability-profiles/` |
 | Hook and script templates | Future Smith copies or adapts templates | Template guidance -> future executable equipment | Templates are non-published scaffolds but can influence future privileged surfaces. | `templates/hook/hook.ts`, `templates/script/validate-example.py` |
