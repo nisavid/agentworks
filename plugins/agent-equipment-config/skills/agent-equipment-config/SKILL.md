@@ -42,11 +42,11 @@ CLI `--schema-fragment <path>`) explicitly:
   when shared Config is absent or narrowed for one session.
 - **Workspace-relative vs. absolute paths:** workspace-relative `layer_paths`
   and `fragment_paths` resolve when the MCP server inherits the consumer
-  workspace working directory (such as Claude Code, Pi, Antigravity, or
-  standalone CLI/MCP), provided `AGENTWORKS_ROOT` is not exported to a marked
-  Agentworks checkout in the parent environment (if `AGENTWORKS_ROOT` points to
-  a marked Agentworks checkout, the launcher changes directory to that checkout;
-  unset `AGENTWORKS_ROOT` or pass absolute paths in external workspaces). Also
+  workspace working directory (Claude Code, Pi, Antigravity, or standalone
+  CLI/MCP), `AGENTWORKS_ROOT` is not exported to a marked Agentworks checkout,
+  and the workspace is not nested inside a marked Agentworks checkout ancestor
+  (either condition causes the launcher to `chdir` to that Agentworks checkout,
+  so pass absolute paths—and unset `AGENTWORKS_ROOT` where applicable). Also
   pass absolute paths when a host launches MCP from a plugin cache directory
   without changing working directory (such as Codex `.codex-plugin/mcp.json`
   outside an Agentworks checkout).

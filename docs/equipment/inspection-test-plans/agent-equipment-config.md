@@ -83,8 +83,11 @@ bundle.
   calls missing `apply_authority = "operator"`.
 - External declarative schema fragments (`agentworks.config.schema-fragment.v1`)
   from `#227` resolve and validate over stdio JSON-RPC through the decoupled
-  launcher from an external consumer workspace (proved with `rolecasting` and
-  `real_skills_unleashed` fixtures).
+  launcher from an external temporary consumer workspace (proved using
+  in-repository consumer-contract fixtures for `rolecasting` and
+  `real_skills_unleashed` under `tests/fixtures/agent_equipment_config/`,
+  distinct from live external-repository adoption in downstream consumer
+  repositories after `#223` ships).
 - Harness-specific claims for Codex (`0.139.0`) are grounded in
   `docs/harness-capabilities/vanilla/codex.toml`; Claude Code packaging claims
   are grounded in official Claude Code plugin, hook, and MCP reference docs

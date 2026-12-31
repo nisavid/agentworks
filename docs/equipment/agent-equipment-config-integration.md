@@ -352,13 +352,15 @@ to Config:
 - **Workspace-relative vs. absolute `layer_paths` and `fragment_paths`:**
   workspace-relative paths resolve when the MCP server inherits the consumer
   workspace `cwd` (Claude Code, Pi, Antigravity, standalone server, or direct
-  CLI) and `AGENTWORKS_ROOT` is not exported to a marked Agentworks checkout in
-  the parent shell environment (if `AGENTWORKS_ROOT` points to a marked
-  Agentworks checkout, the launcher changes directory to that checkout; unset
-  `AGENTWORKS_ROOT` or pass absolute paths in external workspaces). Also pass
-  absolute paths when a host launches MCP from a plugin cache directory without
-  changing `cwd` (such as Codex `.codex-plugin/mcp.json` outside an Agentworks
-  checkout).
+  CLI), `AGENTWORKS_ROOT` is not exported to a marked Agentworks checkout in
+  the parent shell environment, and the consumer workspace does not sit inside
+  a marked Agentworks checkout ancestor. If `AGENTWORKS_ROOT` points to a
+  marked Agentworks checkout—or if the consumer workspace sits inside a marked
+  Agentworks checkout even when `AGENTWORKS_ROOT` is unset—the launcher selects
+  and changes directory to that Agentworks checkout; pass absolute paths (and
+  unset `AGENTWORKS_ROOT` where applicable) in those cases. Also pass absolute
+  paths when a host launches MCP from a plugin cache directory without changing
+  `cwd` (such as Codex `.codex-plugin/mcp.json` outside an Agentworks checkout).
 - **CLI fallback when MCP is unavailable:** run
   `python3.14 -I -S <installed-plugin-root>/mcp/runtime/tools/agent_equipment_config.py`
   from any external consumer workspace, or

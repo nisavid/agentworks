@@ -49,7 +49,11 @@ closeout does not reopen either issue.
 - Historical completed issues: #23, #135, and #227 remain closed because their
   runtime-slice, MCP-parity, and declarative external schema-fragment work is
   complete. #223 closes cross-harness packaging, launcher decoupling, verified
-  harness capability grounding, and delivery closeout refresh.
+  harness capability grounding, and delivery closeout refresh. Its consumer
+  contract proof exercises in-repository fixtures (`rolecasting` and
+  `real_skills_unleashed` under `tests/fixtures/agent_equipment_config/`),
+  distinct from live external-repository adoption, which belongs to downstream
+  consumer repositories after `#223` ships.
 - Follow-up boundaries: #218 tracks external equipment dependency declarations,
   compatibility negotiation, and install/upgrade authority; account-backed
   Codex live review is deferred awaiting regaining ChatGPT access; live
