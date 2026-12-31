@@ -260,7 +260,9 @@ def type_matches(value: JSONValue, field_type: str) -> bool:
     if field_type == "integer":
         return isinstance(value, int) and not isinstance(value, bool)
     if field_type == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        return (isinstance(value, int) and not isinstance(value, bool)) or (
+            isinstance(value, float) and math.isfinite(value)
+        )
     if field_type not in TYPE_CHECKS:
         raise ConfigError(f"unsupported field type {field_type!r}")
     return isinstance(value, TYPE_CHECKS[field_type])
@@ -496,6 +498,8 @@ def parse_schema_fragment_text(path: Path, suffix: str, text: str) -> dict[str, 
             raise ConfigError(f"{path}: schema fragment exceeds maximum nesting depth") from exc
         except (JSONDecodeError, ConfigError) as exc:
             raise ConfigError(f"{path}: could not parse JSON schema fragment: {exc}") from exc
+        except ValueError as exc:
+            raise ConfigError(f"{path}: invalid JSON schema fragment") from exc
     else:
         try:
             parsed = tomllib.loads(text)
@@ -1020,6 +1024,11 @@ def schema_fragment_from_descriptor(
                     raise ConfigError(f"{mig_label}.field_renames has duplicate target field {new_name!r}")
                 seen_targets.add(new_name)
                 field_renames[old_name] = new_name
+            overlapping_renames = sorted(set(field_renames) & seen_targets)
+            if overlapping_renames:
+                raise ConfigError(
+                    f"{mig_label}.field_renames cannot chain renames across field(s): {', '.join(overlapping_renames)}"
+                )
             parsed_migrations.append(
                 MigrationPreview(from_version=from_version, field_renames=field_renames, note=note)
             )
@@ -3981,6 +3990,11 @@ def authoring_plan_namespaces(plan: dict[str, Any]) -> list[str]:
                 versions = metadata.get("fragment_versions", {}) if isinstance(metadata, dict) else {}
                 if isinstance(versions, dict):
                     namespaces.update(versions)
+    virtual_effective = plan.get("virtual_post_change_effective_config")
+    if isinstance(virtual_effective, dict):
+        effective_map = virtual_effective.get("effective")
+        if isinstance(effective_map, dict):
+            namespaces.update(key for key in effective_map if isinstance(key, str) and key)
     return sorted(namespaces)
 
 
@@ -5304,6 +5318,9 @@ def mcp_requested_behavior(arguments: dict[str, Any], default: str) -> str:
     return str(value)
 
 
+MCP_FRAGMENT_LOAD_ERROR = "schema fragment validation failed: invalid schema fragment"
+
+
 def mcp_fragments(arguments: dict[str, Any], *, required: bool = True) -> list[SchemaFragment]:
     names = mcp_string_list(arguments, "fragments")
     fragment_paths = mcp_path_list(arguments, "fragment_paths")
@@ -5316,7 +5333,10 @@ def mcp_fragments(arguments: dict[str, Any], *, required: bool = True) -> list[S
             raise ConfigError(f"unknown schema fragment {name!r}")
         fragments.append(builder())
     for path in fragment_paths:
-        fragments.append(load_schema_fragment(path))
+        try:
+            fragments.append(load_schema_fragment(path))
+        except (ConfigError, OSError, ValueError) as exc:
+            raise ConfigError(MCP_FRAGMENT_LOAD_ERROR) from exc
     return validate_registered_fragments(fragments)
 
 

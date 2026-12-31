@@ -1045,7 +1045,8 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
                 },
             )
             self.assertTrue(symlink_mcp["isError"])
-            self.assertIn("must not be a symlink", symlink_mcp["content"][0]["text"])
+            self.assertIn(agent_equipment_config.MCP_FRAGMENT_LOAD_ERROR, symlink_mcp["content"][0]["text"])
+            self.assertNotIn("symlink", symlink_mcp["content"][0]["text"])
             self.assertFalse(dest.exists())
 
             # Stdin apply with matching v1 fragment succeeds
@@ -1181,7 +1182,8 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
                         {"fragment_paths": [str(bad_path)]},
                     )
                     self.assertTrue(mcp_res["isError"])
-                    self.assertIn("maximum nesting depth", mcp_res["content"][0]["text"])
+                    self.assertIn(agent_equipment_config.MCP_FRAGMENT_LOAD_ERROR, mcp_res["content"][0]["text"])
+                    self.assertNotIn("maximum nesting depth", mcp_res["content"][0]["text"])
 
             # Braces/brackets inside TOML comments and literal/multiline strings must not false-positive
             brackets = "[" * 80
@@ -1574,7 +1576,8 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
             {"fragment_paths": ["bad\x00path.json"]},
         )
         self.assertTrue(mcp_res["isError"])
-        self.assertIn("NUL", mcp_res["content"][0]["text"])
+        self.assertIn(agent_equipment_config.MCP_FRAGMENT_LOAD_ERROR, mcp_res["content"][0]["text"])
+        self.assertNotIn("NUL", mcp_res["content"][0]["text"])
 
     def test_config_patch_and_apply_succeed_when_layer_carries_deprecated_field(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1652,6 +1655,198 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
                 "arguments",
                 tool_name="custom.tool",
             )
+
+    def test_large_json_integer_default_for_number_field_and_over_limit_digits(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            huge_int = int("9" * 400)
+            number_frag = self.write_json(
+                root,
+                "large_num.json",
+                self.minimal_descriptor(
+                    namespace="big_num_ns",
+                    fields={"limit": {"type": "number", "default": huge_int}},
+                ),
+            )
+            loaded = agent_equipment_config.load_schema_fragment(number_frag)
+            self.assertEqual(loaded.fields["limit"].default, huge_int)
+
+            # 5,000-digit integer trips CPython int_max_str_digits cleanly as ConfigError / exit 2 / isError=True
+            over_limit_json = self.write_file(
+                root,
+                "over_limit_int.json",
+                '{"schema_version":"agentworks.config.schema-fragment.v1","namespace":"huge_int_ns","version":1,"fields":{"limit":{"type":"number","default":'
+                + ("9" * 5000)
+                + "}}}",
+            )
+            self.assertLessEqual(
+                over_limit_json.stat().st_size,
+                agent_equipment_config.MAX_SCHEMA_FRAGMENT_BYTES,
+            )
+            with self.assertRaisesRegex(agent_equipment_config.ConfigError, "invalid JSON schema fragment"):
+                agent_equipment_config.load_schema_fragment(over_limit_json)
+
+            code, _payload, err = self.run_cli_json(
+                ["config", "resolve", "--schema-fragment", str(over_limit_json)]
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("invalid JSON schema fragment", err)
+
+            mcp_res = agent_equipment_config.call_mcp_tool(
+                "config.resolve",
+                {"fragment_paths": [str(over_limit_json)]},
+            )
+            self.assertTrue(mcp_res["isError"])
+            self.assertIn(agent_equipment_config.MCP_FRAGMENT_LOAD_ERROR, mcp_res["content"][0]["text"])
+
+    def test_rejects_migration_rename_chains(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            chained = self.write_json(
+                root,
+                "chained.json",
+                self.minimal_descriptor(
+                    namespace="chain_ns",
+                    version=2,
+                    fields={
+                        "b": {"type": "string"},
+                        "c": {"type": "string"},
+                    },
+                    migrations=[
+                        {
+                            "from_version": 1,
+                            "field_renames": {"a": "b", "b": "c"},
+                            "note": "invalid chained rename",
+                        }
+                    ],
+                ),
+            )
+            with self.assertRaisesRegex(agent_equipment_config.ConfigError, "cannot chain renames"):
+                agent_equipment_config.load_schema_fragment(chained)
+
+    def test_config_apply_requires_all_reviewed_effective_namespaces(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            combined_layer = self.write_file(
+                root,
+                "combined-policy.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+                trusted = true
+
+                [agent_equipment_config.fragment_versions]
+                rolecasting = 2
+                real_skills_unleashed = 2
+
+                [rolecasting]
+                writer_routing = "single-writer"
+                default_model_tier = "reasoning"
+                reasoning_effort = "medium"
+
+                [real_skills_unleashed]
+                tracker_preflight = "required"
+                workflow_mode = "interactive"
+                """,
+            )
+            original_text = combined_layer.read_text(encoding="utf-8")
+
+            # Plan reviewed with BOTH rolecasting and real_skills_unleashed, patching only rolecasting
+            patch_code, patch_plan, err = self.run_cli_json(
+                [
+                    "config",
+                    "patch",
+                    "--layer",
+                    str(combined_layer),
+                    "--source-target",
+                    str(combined_layer),
+                    "--schema-fragment",
+                    str(ROLECASTING_FRAGMENT),
+                    "--schema-fragment",
+                    str(REAL_SKILLS_FRAGMENT),
+                    "--set",
+                    "rolecasting.reasoning_effort=high",
+                    "--plan-authority",
+                    "operator",
+                ]
+            )
+            self.assertEqual(patch_code, 0, err)
+            self.assertEqual(patch_plan["refusal_codes"], [])
+
+            # Applying with ONLY rolecasting must fail closed because real_skills_unleashed was part of reviewed effective config
+            cli_fail_code, cli_fail_payload, _cli_err = self.run_cli_json(
+                [
+                    "config",
+                    "apply",
+                    "--plan",
+                    "-",
+                    "--schema-fragment",
+                    str(ROLECASTING_FRAGMENT),
+                    "--apply-authority",
+                    "operator",
+                ],
+                stdin_text=json.dumps(patch_plan),
+            )
+            self.assertEqual(cli_fail_code, 1)
+            self.assertFalse(cli_fail_payload["applied"])
+            self.assertIn("validation_failed", cli_fail_payload["refusal_codes"])
+            self.assertEqual(combined_layer.read_text(encoding="utf-8"), original_text)
+
+            mcp_fail = agent_equipment_config.call_mcp_tool(
+                "config.apply",
+                {
+                    "plan": patch_plan,
+                    "apply_authority": "operator",
+                    "fragment_paths": [str(ROLECASTING_FRAGMENT)],
+                },
+            )
+            self.assertFalse(mcp_fail.get("isError", False))
+            self.assertFalse(mcp_fail["structuredContent"]["result"]["applied"])
+            self.assertIn("validation_failed", mcp_fail["structuredContent"]["result"]["refusal_codes"])
+            self.assertEqual(combined_layer.read_text(encoding="utf-8"), original_text)
+
+            # Applying with BOTH fragments succeeds
+            mcp_ok = agent_equipment_config.call_mcp_tool(
+                "config.apply",
+                {
+                    "plan": patch_plan,
+                    "apply_authority": "operator",
+                    "fragment_paths": [str(ROLECASTING_FRAGMENT), str(REAL_SKILLS_FRAGMENT)],
+                },
+            )
+            self.assertFalse(mcp_ok.get("isError", False))
+            self.assertTrue(mcp_ok["structuredContent"]["result"]["applied"])
+            self.assertEqual(
+                agent_equipment_config.load_toml(combined_layer)["rolecasting"]["reasoning_effort"],
+                "high",
+            )
+
+    def test_mcp_fragment_paths_errors_do_not_leak_arbitrary_file_keys_or_os_errors(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            docker_like = self.write_json(root, "docker-config.json", {"auths": {}, "credsStore": "pass"})
+            missing_file = root / "does-not-exist.json"
+
+            non_fragment_res = agent_equipment_config.call_mcp_tool(
+                "config.resolve",
+                {"fragment_paths": [str(docker_like)]},
+            )
+            self.assertTrue(non_fragment_res["isError"])
+            rendered_non_fragment = json.dumps(non_fragment_res)
+            self.assertIn(agent_equipment_config.MCP_FRAGMENT_LOAD_ERROR, rendered_non_fragment)
+            self.assertNotIn("auths", rendered_non_fragment)
+            self.assertNotIn("credsStore", rendered_non_fragment)
+
+            missing_res = agent_equipment_config.call_mcp_tool(
+                "config.resolve",
+                {"fragment_paths": [str(missing_file)]},
+            )
+            self.assertTrue(missing_res["isError"])
+            rendered_missing = json.dumps(missing_res)
+            self.assertIn(agent_equipment_config.MCP_FRAGMENT_LOAD_ERROR, rendered_missing)
+            self.assertNotIn("No such file", rendered_missing)
+            self.assertNotIn("does-not-exist.json", rendered_missing)
 
 
 if __name__ == "__main__":
