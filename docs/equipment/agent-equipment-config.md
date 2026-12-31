@@ -103,8 +103,11 @@ executes only the bundled snapshot with Python `-I -S -B` and a minimal
 environment. For installs that run from a cached copy (such as GitHub
 marketplace installs), editing or switching a checkout does not change
 installed code; update or reinstall the plugin to adopt a new snapshot. When a
-marketplace is added from a local folder path in Claude Code, Claude Code loads
-the plugin files in place from that checkout at session start. Each supported
+marketplace is registered from a local checkout path in Claude Code and the
+plugin is installed from it, Claude Code loads the plugin files in place from
+that checkout at session start rather than from a cached copy (if the
+`agentworks` marketplace is already registered from GitHub, remove or
+re-register it first to switch sources). Each supported
 hook harness loads its own `PreToolUse` hook file (`hooks/hooks.json` using
 `${CLAUDE_PLUGIN_ROOT}` in Claude Code, `.codex-plugin/hooks.json` using
 `${PLUGIN_ROOT}` in Codex); the guard denies Config local-write MCP calls that
@@ -316,8 +319,8 @@ MCP callers pass explicit `layer_paths`, optional `plain_handoff_paths`,
 built-in `fragments` and/or declarative external `fragment_paths`, and the
 requested behavior. `config.apply` accepts optional `layer_paths` and optional
 `fragment_paths` alongside `plan` and caller intent marker `apply_authority`
-to enforce Policy Authority locks in other layers and validate external
-namespaces at apply time. `config.diff` accepts typed `before` and `after`
+so Policy Authority locks in other layers are enforced when supplied and
+external namespaces are validated at apply time. `config.diff` accepts typed `before` and `after`
 effective-config objects. `migrate.config_apply` uses the migration apply gates
 for eligible source category, trusted provenance, write-target containment,
 usable projected Config, final source precondition checking, and audit output.
@@ -492,7 +495,8 @@ python3.14 tools/agent_equipment_config.py config patch \
 A local-only operator target follows the same reviewed plan contract, but the
 source category and audit evidence classify it as local evidence, not project
 truth. Local write planning and apply default to anchoring `.toml` targets under
-resolved `Path.cwd()` (with no symlink parents or targets); when targeting a
+resolved `Path.cwd()` (with no `..` path segments and no symlink between the
+root and the target); when targeting a
 caller-discovered local-only directory outside `Path.cwd()`, pass explicit
 `--allowed-root "$OPERATOR_CONFIG"` on the CLI (MCP exposes no caller override
 for the write anchor—absolute paths outside the MCP server's anchored root work
@@ -623,14 +627,19 @@ any source mutation through its own audited path.
 A source write must have explicit intent, selected source target, reviewable
 diff or change set, provenance, applicable authority, schema and semantic
 validation, a clean Config Safety Status for the requested behavior, final
-source precondition checking, and audit records. Local write targets must end in `.toml`, stay inside the operator-anchored root
-(default resolved `Path.cwd()`, overridable on the CLI with
-`--allowed-root <dir>`, never overridable by MCP callers, and—for
-launcher-started MCP—never targeting inside the installed plugin root; direct
-CLI execution with `--allowed-root` set to an installed plugin directory does
-not supply `--forbid-write-root`), and traverse no symlink parents or target. Refusals must identify the source, category,
-namespace, authority evidence, and reason. A write must stop when it would cross
-source ownership, secret, authority, validation, or harness-support boundaries.
+source precondition checking, and audit records. Local write targets must end
+in `.toml`, stay inside the operator-anchored root (default resolved
+`Path.cwd()`, overridable on the CLI with `--allowed-root <dir>`, never
+overridable by MCP callers, and—for launcher-started MCP—never targeting inside
+the installed plugin root), contain no `..` path segments, and have no symlink
+between the root and the target. Direct CLI execution does not forbid the
+plugin root automatically; pass `--forbid-write-root <dir>` to get the same
+protection. Atomic no-replace creation for `create-layer` requires hard-link
+support in the destination filesystem; otherwise fails without writing. Target
+reads normalize `\r\n` line endings to `\n` and refuse bare `\r` carriage
+returns. Refusals must identify the source, category, namespace, authority
+evidence, and reason. A write must stop when it would cross source ownership,
+secret, authority, validation, or harness-support boundaries.
 
 The current authoring surfaces use deterministic JSON reviewed plan artifacts.
 `config propose` stays target-agnostic. `config patch` selects one existing

@@ -109,8 +109,11 @@ bytecode caches under `mcp/runtime/`). For installs that run from a cached
 plugin copy (such as GitHub marketplace installs), switching branches or editing
 a checkout does not change the installed plugin's code—bump the version, refresh
 the snapshot, and update or reinstall the plugin to adopt changes. By contrast,
-when a marketplace is added from a local folder path in Claude Code, Claude Code
-loads the plugin files in place from that checkout at session start.
+when a marketplace is registered from a local checkout path in Claude Code and
+the plugin is installed from it, Claude Code loads the plugin files in place
+from that checkout at session start rather than from a cached copy (if the
+`agentworks` marketplace is already registered from GitHub, remove or
+re-register it first to switch sources).
 
 ## Caller-Side Layer, Fragment, and CLI Fallback Conventions
 
@@ -197,19 +200,31 @@ Each supported hook harness loads its own `PreToolUse` command file so each
 environment resolves only its own root variable:
 
 - Claude Code auto-discovers `hooks/hooks.json`, invoking
-  `python3.14 -I -S "${CLAUDE_PLUGIN_ROOT}/hooks/config_write_guard.py"`.
+  `python3.14 -I -S -B "${CLAUDE_PLUGIN_ROOT}/hooks/config_write_guard.py"`
+  inside a 5-second command timeout wrapper (`|| exit 2`) with a 10-second hook
+  timeout.
 - Codex loads `.codex-plugin/hooks.json` (via `.codex-plugin/plugin.json`),
-  invoking `python3.14 -I -S "${PLUGIN_ROOT}/hooks/config_write_guard.py"`.
+  invoking `python3.14 -I -S -B "${PLUGIN_ROOT}/hooks/config_write_guard.py"`
+  inside a 5-second command timeout wrapper (`|| exit 2`) with a 10-second hook
+  timeout.
 
-The isolation flags exclude ambient import paths and site startup code, and the
-quoted path is safe for plugin cache paths containing whitespace. Both hook
-matchers and `config_write_guard.py` match bare MCP server names
-(`mcp__agent-equipment-config__...`) and Claude Code plugin-scoped MCP server
-names (`mcp__plugin_agent-equipment-config_agent-equipment-config__...`). The
-guard ignores unrelated MCP tools, fails closed with `permissionDecision: "deny"`
-on invalid input or whenever `apply_authority = "operator"` is absent, and
-returns `permissionDecision: "ask"` naming the tool and target/operation when
-`apply_authority = "operator"` is present.
+The isolation flags exclude ambient import paths, site startup code, and
+bytecode cache writes, and the quoted path is safe for plugin cache paths
+containing whitespace. Both hook matchers and `config_write_guard.py` match
+bare MCP server names (`mcp__agent-equipment-config__...`) and Claude Code
+plugin-scoped MCP server names
+(`mcp__plugin_agent-equipment-config_agent-equipment-config__...`). The guard
+ignores unrelated MCP tools, fails closed with `permissionDecision: "deny"` on
+invalid input, over-length targets (`> 200` characters), disallowed control,
+format, bidi, zero-width, or non-printable characters, `migrate.config_apply`
+calls with more than 5 `layer_paths`, or whenever `apply_authority = "operator"`
+is absent. Missing interpreters, crashes, and internal 4-second or wrapper
+5-second timeouts all fail closed with exit code `2` before the 10-second hook
+timeout. When `apply_authority = "operator"` is present and inputs are valid,
+the guard returns `permissionDecision: "ask"` naming the tool, target or
+targets, and either the supplied `policy_layers` count (or an explicit note
+that no policy layers were supplied) for `config.apply` or the target count for
+`migrate.config_apply`.
 
 `apply_authority = "operator"` is a caller intent marker, not standalone
 operator authority: actual write authorization comes from the harness operator
@@ -218,8 +233,9 @@ direct CLI operator execution). Hook trust and MCP approval prompts remain host
 policy surfaces. Harnesses without a verified `PreToolUse` hook surface (such as
 Antigravity and Pi) rely on their host tool approval controls alongside the
 Config runtime's `apply_authority = "operator"` check, write-target containment
-(`.toml` files under the operator-anchored root with no symlink parents or
-targets), and apply-time `layer_paths` policy evaluation.
+(`.toml` files under the operator-anchored root with no `..` path segments and
+no symlink between the root and the target), and apply-time `layer_paths`
+policy evaluation when supplied.
 
 ## Validate
 

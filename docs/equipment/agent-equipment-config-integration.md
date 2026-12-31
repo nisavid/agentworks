@@ -346,8 +346,11 @@ validation checks byte parity and `SERVER_VERSION` AST parity (`0.2.0`). For
 installs that run from a cached copy (such as GitHub marketplace installs),
 editing or switching a checkout does not change installed code and the plugin
 adopts runtime changes only after an explicit plugin update or reinstall; when
-a marketplace is added from a local folder path in Claude Code, Claude Code
-loads the plugin files in place from that checkout at session start.
+a marketplace is registered from a local checkout path in Claude Code and the
+plugin is installed from it, Claude Code loads the plugin files in place from
+that checkout at session start rather than from a cached copy (if the
+`agentworks` marketplace is already registered from GitHub, remove or
+re-register it first to switch sources).
 
 ### Caller-side layer, fragment, and CLI-fallback conventions
 
@@ -385,10 +388,13 @@ to Config:
 - **Write-target anchoring (MCP vs. CLI):** local write surfaces default to
   anchoring `.toml` targets under resolved `Path.cwd()` (the plugin launcher
   passes `--allowed-root <initial_cwd>` and
-  `--forbid-write-root <installed-plugin-root>`) with no symlink parents or
-  targets and no MCP caller override. Absolute paths outside the MCP server's
-  anchored root work for read-only MCP calls, while local writes outside that
-  anchored root require the bundled CLI with `--allowed-root <dir>`.
+  `--forbid-write-root <installed-plugin-root>`) with no `..` path segments,
+  no symlink between the root and the target, and no MCP caller override.
+  Absolute paths outside the MCP server's anchored root work for read-only MCP
+  calls, while local writes outside that anchored root require the bundled CLI
+  with `--allowed-root <dir>` (and optional repeatable `--forbid-write-root
+  <dir>`). Atomic no-replace creation for `create-layer` requires hard-link
+  support in the destination filesystem; otherwise fails without writing.
 - **CLI fallback when MCP is unavailable:** run
   `python3.14 -I -S <installed-plugin-root>/mcp/runtime/tools/agent_equipment_config.py`
   from any external consumer workspace, or

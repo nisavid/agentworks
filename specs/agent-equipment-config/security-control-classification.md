@@ -95,9 +95,11 @@ or secret provider.
   write that requires the caller intent marker `apply_authority = "operator"`,
   operator confirmation (such as the guard hook's `"ask"` prompt or host
   approval friction), write-target containment (`.toml` under the
-  operator-anchored root with no symlinks, and atomic no-replace creation for
-  `create-layer`), and optional `layer_paths` evaluation so Policy Authority
-  locks in other layers are enforced at apply time.
+  operator-anchored root with no `..` path segments, no symlink between the
+  root and the target, and atomic no-replace creation for `create-layer`, which
+  requires hard-link support in the destination filesystem; otherwise fails
+  without writing), and optional `layer_paths` evaluation so Policy Authority
+  locks in other layers are enforced when supplied at apply time.
 - General source edits must identify intent, target, source category,
   provenance, diff or create payload, authority, validation result,
   precondition fingerprint, virtual post-change effective Config,

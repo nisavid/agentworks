@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import re
+import signal
 import sys
+import unicodedata
 from typing import Any
 
 
@@ -12,6 +14,19 @@ CONFIG_SERVER_NAMES = {
     "plugin_agent_equipment_config_agent_equipment_config",
 }
 WRITE_TOOLS = {"config_apply", "migrate_config_apply"}
+GUARD_TIMEOUT_SECONDS = 4
+MAX_PLAN_KIND_LENGTH = 64
+MAX_TARGET_LENGTH = 200
+MAX_MIGRATION_LAYER_PATHS = 5
+DISALLOWED_UNICODE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
+
+
+class GuardTimeoutError(BaseException):
+    pass
+
+
+def handle_alarm(signum: int, frame: Any) -> None:
+    raise GuardTimeoutError("Agent Equipment Config guard hook timed out while evaluating tool call.")
 
 
 def normalized_tool_name(value: str) -> str:
@@ -44,11 +59,19 @@ def tool_input(payload: dict[str, Any]) -> dict[str, Any]:
     return value
 
 
-def safe_summary_text(value: str, limit: int = 200) -> str:
-    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()
-    if len(cleaned) > limit:
-        return cleaned[: limit - 3] + "..."
-    return cleaned
+def has_disallowed_characters(value: str) -> bool:
+    for ch in value:
+        if not ch.isprintable() or unicodedata.category(ch) in DISALLOWED_UNICODE_CATEGORIES:
+            return True
+    return False
+
+
+def validate_summary_text(value: str, *, limit: int) -> tuple[str | None, str | None]:
+    if len(value) > limit:
+        return None, f"exceeds maximum length of {limit} characters"
+    if has_disallowed_characters(value):
+        return None, "contains disallowed control, format, or non-printable characters"
+    return value.strip(), None
 
 
 def hook_decision(permission_decision: str, reason: str) -> dict[str, Any]:
@@ -70,33 +93,79 @@ def deny_decision(
 def ask_decision(write_tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     if write_tool == "config_apply":
         plan = arguments.get("plan")
+        if plan is not None and not isinstance(plan, dict):
+            return deny_decision("Agent Equipment Config guard hook received invalid plan object.")
         raw_plan_kind = plan.get("plan_kind") if isinstance(plan, dict) else None
         raw_source_target = plan.get("source_target") if isinstance(plan, dict) else None
-        cleaned_kind = safe_summary_text(raw_plan_kind, 64) if isinstance(raw_plan_kind, str) else ""
-        cleaned_target = safe_summary_text(raw_source_target) if isinstance(raw_source_target, str) else ""
+        if raw_plan_kind is None:
+            cleaned_kind = ""
+        elif not isinstance(raw_plan_kind, str):
+            return deny_decision("Agent Equipment Config guard hook received invalid plan_kind.")
+        else:
+            cleaned_kind, error = validate_summary_text(raw_plan_kind, limit=MAX_PLAN_KIND_LENGTH)
+            if error is not None or cleaned_kind is None:
+                return deny_decision(f"Agent Equipment Config guard hook denied plan_kind: {error}.")
+        if raw_source_target is None:
+            cleaned_target = ""
+        elif not isinstance(raw_source_target, str):
+            return deny_decision("Agent Equipment Config guard hook received invalid source_target.")
+        else:
+            cleaned_target, error = validate_summary_text(raw_source_target, limit=MAX_TARGET_LENGTH)
+            if error is not None or cleaned_target is None:
+                return deny_decision(f"Agent Equipment Config guard hook denied source_target: {error}.")
+        layer_paths = arguments.get("layer_paths")
+        if layer_paths is None:
+            policy_note = "no policy layers supplied; locks in other layers not checked"
+        elif not isinstance(layer_paths, list):
+            return deny_decision("Agent Equipment Config guard hook received invalid layer_paths.")
+        else:
+            for entry in layer_paths:
+                if not isinstance(entry, str) or not entry.strip() or has_disallowed_characters(entry):
+                    return deny_decision(
+                        "Agent Equipment Config guard hook denied layer_paths entry with invalid or disallowed characters."
+                    )
+            if layer_paths:
+                policy_note = f"policy_layers={len(layer_paths)}"
+            else:
+                policy_note = "no policy layers supplied; locks in other layers not checked"
         operation = cleaned_kind or "local write"
         target = cleaned_target or "unspecified target"
-        reason = f"Operator confirmation required for config.apply ({operation}) targeting {target}."
+        reason = (
+            f"Operator confirmation required for config.apply ({operation}) "
+            f"targeting {target} ({policy_note})."
+        )
     else:
         layer_paths = arguments.get("layer_paths")
         targets: list[str] = []
-        extra_count = 0
-        if isinstance(layer_paths, list):
+        if layer_paths is not None:
+            if not isinstance(layer_paths, list):
+                return deny_decision("Agent Equipment Config guard hook received invalid layer_paths.")
+            if len(layer_paths) > MAX_MIGRATION_LAYER_PATHS:
+                return deny_decision(
+                    f"Agent Equipment Config guard hook denied migrate.config_apply with {len(layer_paths)} layer_paths "
+                    f"(maximum {MAX_MIGRATION_LAYER_PATHS})."
+                )
             for entry in layer_paths:
-                if isinstance(entry, str):
-                    cleaned_entry = safe_summary_text(entry, 120)
-                    if cleaned_entry:
-                        if len(targets) < 5:
-                            targets.append(cleaned_entry)
-                        else:
-                            extra_count += 1
+                if not isinstance(entry, str):
+                    return deny_decision(
+                        "Agent Equipment Config guard hook received non-string migrate.config_apply layer_paths entry."
+                    )
+                cleaned_entry, error = validate_summary_text(entry, limit=MAX_TARGET_LENGTH)
+                if error is not None or cleaned_entry is None:
+                    return deny_decision(
+                        f"Agent Equipment Config guard hook denied migrate.config_apply target: {error}."
+                    )
+                if not cleaned_entry:
+                    return deny_decision("Agent Equipment Config guard hook denied empty migrate.config_apply target.")
+                targets.append(cleaned_entry)
         if targets:
             target_summary = ", ".join(targets)
-            if extra_count:
-                target_summary = f"{target_summary} (+{extra_count} more)"
         else:
             target_summary = "unspecified layer_paths"
-        reason = f"Operator confirmation required for migrate.config_apply (migration apply) targeting {target_summary}."
+        reason = (
+            f"Operator confirmation required for migrate.config_apply "
+            f"(migration apply, targets={len(targets)}) targeting {target_summary}."
+        )
     return hook_decision("ask", reason)
 
 
@@ -120,10 +189,21 @@ def evaluate(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def emit_decision(decision: dict[str, Any]) -> None:
-    print(json.dumps(decision, separators=(",", ":"), sort_keys=True))
+    print(json.dumps(decision, separators=(",", ":"), sort_keys=True), flush=True)
 
 
-def main() -> int:
+def emit_fail_closed(reason: str) -> None:
+    try:
+        emit_decision(deny_decision(reason))
+    except BaseException:
+        pass
+    try:
+        print(reason, file=sys.stderr, flush=True)
+    except BaseException:
+        pass
+
+
+def read_and_evaluate() -> int:
     try:
         raw = sys.stdin.buffer.read()
         text = raw.decode("utf-8")
@@ -149,5 +229,42 @@ def main() -> int:
     return 0
 
 
+def main() -> int:
+    previous_handler = None
+    alarm_armed = False
+    if hasattr(signal, "SIGALRM") and hasattr(signal, "alarm"):
+        previous_handler = signal.signal(signal.SIGALRM, handle_alarm)
+        signal.alarm(GUARD_TIMEOUT_SECONDS)
+        alarm_armed = True
+    try:
+        return read_and_evaluate()
+    except GuardTimeoutError:
+        emit_fail_closed("Agent Equipment Config guard hook timed out; failing closed.")
+        return 2
+    finally:
+        if alarm_armed:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous_handler)
+
+
+def run_entrypoint() -> int:
+    try:
+        return main()
+    except SystemExit as exc:
+        if exc.code == 0:
+            return 0
+        if exc.code != 2:
+            emit_fail_closed("Agent Equipment Config guard hook failed closed on unexpected exit.")
+        return 2
+    except BaseException:
+        emit_fail_closed("Agent Equipment Config guard hook failed closed on unexpected termination.")
+        return 2
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        exit_code = run_entrypoint()
+    except BaseException:
+        emit_fail_closed("Agent Equipment Config guard hook failed closed on unexpected termination.")
+        exit_code = 2
+    raise SystemExit(exit_code)

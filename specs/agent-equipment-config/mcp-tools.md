@@ -46,9 +46,12 @@ operator for confirmation. Refresh the snapshot with
 repository validation enforces byte parity, clean runtime directories, and
 `SERVER_VERSION` AST parity. For installs that run from a cached plugin copy
 (such as GitHub marketplace installs), an existing installation adopts runtime
-changes only through a plugin update or reinstall; when a marketplace is added
-from a local folder path in Claude Code, Claude Code loads the plugin files in
-place from that checkout at session start.
+changes only through a plugin update or reinstall; when a marketplace is
+registered from a local checkout path in Claude Code and the plugin is
+installed from it, Claude Code loads the plugin files in place from that
+checkout at session start rather than from a cached copy (if the `agentworks`
+marketplace is already registered from GitHub, remove or re-register it first
+to switch sources).
 
 ### Cross-harness packaging and deferral boundary
 
@@ -154,9 +157,10 @@ Fragment-consuming read, onboarding, migration, proposal, and plan-generation
 tools require at least one of `fragments` or `fragment_paths` (`anyOf`).
 `config.apply` accepts optional `layer_paths` and optional `fragment_paths`
 alongside its required `plan` and caller intent marker `apply_authority` inputs
-so plans evaluate Policy Authority locks in other layers at apply time, resolve
-and validate caller-supplied fragment descriptors for external namespaces, and
-fail closed when any plan namespace lacks a valid registered fragment.
+so Policy Authority locks in other layers are enforced when supplied at apply
+time, caller-supplied fragment descriptors for external namespaces are resolved
+and validated, and any plan namespace lacking a valid registered fragment fails
+closed.
 
 `config.diff` accepts typed `before` and `after` JSON objects rather than file
 paths. The CLI fallback remains `config diff --before <file> --after <file>`
@@ -236,9 +240,11 @@ intent marker; actual write authorization comes from operator confirmation such
 as the guard hook's `"ask"` prompt or direct CLI operator execution).
 
 Mutation gate: eligible source category, trusted provenance, write-target
-containment (`.toml` under the operator-anchored root with no symlink parents
-or target), usable projected Config, caller intent marker `apply_authority`
-with operator confirmation, and final source precondition check.
+containment (`.toml` under the operator-anchored root with no `..` path
+segments and no symlink between the root and the target), usable projected
+Config, caller intent marker `apply_authority` with operator confirmation, and
+final source precondition check (normalizing `\r\n` line endings to `\n` and
+refusing bare `\r`).
 
 Failure modes: input validation failure, config parse failure, schema fragment
 validation failure, missing migration apply authority, ineligible source
@@ -638,7 +644,7 @@ Input schema:
     "layer_paths": {
       "type": "array",
       "items": {"type": "string"},
-      "description": "Optional explicit authored TOML layer paths evaluated alongside the target so Policy Authority locks in other layers are enforced at apply time."
+      "description": "Optional explicit authored TOML layer paths evaluated alongside the target so Policy Authority locks in other layers are enforced when supplied at apply time."
     },
     "fragment_paths": {
       "type": "array",
@@ -697,7 +703,9 @@ Classification: local write. MCP annotations: `readOnlyHint = false`,
 `destructiveHint = true`, `idempotentHint = false`, `openWorldHint = false`.
 Auth source: caller intent marker `apply_authority = "operator"` plus operator
 confirmation. Side effects: atomic rewrite or atomic no-replace creation of one
-eligible local `.toml` source when all gates pass.
+eligible local `.toml` source when all gates pass (atomic no-replace creation
+for `create-layer` requires hard-link support in the destination filesystem;
+otherwise fails without writing).
 Approval requirements: the MCP tool metadata requires explicit
 operator/harness approval before the call because the call is mutation-capable
 (`apply_authority` is a caller intent marker, not standalone operator
@@ -705,12 +713,14 @@ authority; actual write authorization comes from operator confirmation such as
 the guard hook's `"ask"` prompt or direct CLI operator execution).
 Mutation gate: reviewed plan artifact schema, implemented plan kind, eligible
 source category, trusted provenance, write-target containment (`.toml` under
-the operator-anchored root with no symlink parents or target), source
-ownership, caller intent marker `apply_authority` with operator confirmation,
-matching precondition fingerprint, valid planned source shape, usable virtual
-post-change effective Config across supplied `layer_paths` for the requested
-behavior, secret-boundary validation, all-or-nothing refusal handling, atomic
-local write (no-replace for `create-layer`), and mutation audit emission.
+the operator-anchored root with no `..` path segments and no symlink between
+the root and the target), source ownership, caller intent marker
+`apply_authority` with operator confirmation, matching precondition fingerprint
+(normalizing `\r\n` line endings to `\n` and refusing bare `\r`), valid planned
+source shape, usable virtual post-change effective Config across supplied
+`layer_paths` for the requested behavior, secret-boundary validation,
+all-or-nothing refusal handling, atomic local write (no-replace for
+`create-layer`), and mutation audit emission.
 
 Failure modes: MCP input validation failure, malformed plan artifact, schema
 fragment validation failure, `unsupported_plan_kind`, missing apply authority,

@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import secrets
 import stat
 import sys
 import tomllib
@@ -1580,6 +1581,8 @@ def validate_write_target(
     if raw_path_has_trailing_dir_syntax(raw_text):
         return None, None, "write target path must be a .toml file, not a directory"
     target_path = Path(raw_text)
+    if ".." in target_path.parts:
+        return None, None, "write target path must not contain '..' segments"
     try:
         raw_root_abs, resolved_root = resolve_allowed_write_root(allowed_root)
     except ConfigError as exc:
@@ -1602,10 +1605,7 @@ def validate_write_target(
         if part in {"", "."}:
             continue
         if part == "..":
-            if current == resolved_root:
-                return None, None, f"write target escapes allowed root {resolved_root.as_posix()}"
-            current = current.parent
-            continue
+            return None, None, "write target path must not contain '..' segments"
         current = current / part
         try:
             st = os.lstat(current)
@@ -1721,7 +1721,17 @@ def read_regular_text_no_follow(
             os.close(fd)
     finally:
         os.close(dir_fd)
-    return b"".join(chunks).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    normalized = b"".join(chunks).decode("utf-8").replace("\r\n", "\n")
+    if "\r" in normalized:
+        raise ConfigError("write target must not contain bare carriage-return (\\r) line endings")
+    return normalized
+
+
+HARD_LINK_UNSUPPORTED_ERRNOS = frozenset(
+    code
+    for name in ("EPERM", "EOPNOTSUPP", "EXDEV", "ENOTSUP", "ENOSYS")
+    if (code := getattr(errno, name, None)) is not None
+)
 
 
 def write_all_fd(fd: int, data: bytes) -> None:
@@ -1731,10 +1741,10 @@ def write_all_fd(fd: int, data: bytes) -> None:
         written += os.write(fd, view[written:])
 
 
-def create_temp_file_in_dir_fd(dir_fd: int, filename: str, data: bytes, mode: int) -> str:
+def create_temp_file_in_dir_fd(dir_fd: int, data: bytes, mode: int) -> tuple[str, int]:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     for _ in range(16):
-        candidate = f".{filename}.{os.urandom(12).hex()}.tmp"
+        candidate = f".aec-{secrets.token_hex(8)}.tmp"
         try:
             fd = os.open(candidate, flags, mode, dir_fd=dir_fd)
         except FileExistsError:
@@ -1750,9 +1760,7 @@ def create_temp_file_in_dir_fd(dir_fd: int, filename: str, data: bytes, mode: in
             except OSError:
                 pass
             raise
-        else:
-            os.close(fd)
-        return candidate
+        return candidate, fd
     raise OSError(errno.EEXIST, "could not create temporary file")
 
 
@@ -1774,28 +1782,53 @@ def atomic_write_text(
     )
     data = text.encode("utf-8")
     dir_fd, filename = open_parent_dir_fd_no_follow(validated_path, resolved_root)
-    temp_name: str | None = None
     try:
-        if create_only:
-            target_mode = 0o644 if mode is None else mode
-            temp_name = create_temp_file_in_dir_fd(dir_fd, filename, data, target_mode)
-            os.link(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-        else:
-            st = os.lstat(filename, dir_fd=dir_fd)
-            if stat.S_ISLNK(st.st_mode):
-                raise ConfigError("write target path must not traverse or target a symlink")
-            if not stat.S_ISREG(st.st_mode):
-                raise ConfigError("write target must be a regular .toml file")
-            target_mode = stat.S_IMODE(st.st_mode) if mode is None else mode
-            temp_name = create_temp_file_in_dir_fd(dir_fd, filename, data, target_mode)
-            os.replace(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-            temp_name = None
-    finally:
-        if temp_name is not None:
+        temp_name: str | None = None
+        temp_fd: int | None = None
+        try:
+            if create_only:
+                target_mode = 0o644 if mode is None else mode
+                temp_name, temp_fd = create_temp_file_in_dir_fd(dir_fd, data, target_mode)
+                expected_stat = os.fstat(temp_fd)
+                try:
+                    os.link(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                except OSError as exc:
+                    if exc.errno in HARD_LINK_UNSUPPORTED_ERRNOS:
+                        raise OSError(
+                            exc.errno,
+                            "atomic create-layer write requires hard-link support in the destination filesystem; otherwise fails without writing",
+                        ) from exc
+                    raise
+                linked_stat = os.lstat(filename, dir_fd=dir_fd)
+                if (linked_stat.st_dev, linked_stat.st_ino) != (expected_stat.st_dev, expected_stat.st_ino):
+                    try:
+                        os.unlink(filename, dir_fd=dir_fd)
+                    except OSError:
+                        pass
+                    raise ConfigError("atomic create-layer target inode mismatch after hard link")
+            else:
+                st = os.lstat(filename, dir_fd=dir_fd)
+                if stat.S_ISLNK(st.st_mode):
+                    raise ConfigError("write target path must not traverse or target a symlink")
+                if not stat.S_ISREG(st.st_mode):
+                    raise ConfigError("write target must be a regular .toml file")
+                target_mode = stat.S_IMODE(st.st_mode) if mode is None else mode
+                temp_name, temp_fd = create_temp_file_in_dir_fd(dir_fd, data, target_mode)
+                os.close(temp_fd)
+                temp_fd = None
+                os.replace(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                temp_name = None
+        finally:
             try:
-                os.unlink(temp_name, dir_fd=dir_fd)
-            except FileNotFoundError:
-                pass
+                if temp_fd is not None:
+                    os.close(temp_fd)
+            finally:
+                if temp_name is not None:
+                    try:
+                        os.unlink(temp_name, dir_fd=dir_fd)
+                    except OSError:
+                        pass
+    finally:
         os.close(dir_fd)
 
 
@@ -3611,11 +3644,21 @@ def find_layer_by_path(layers: list[Layer], source_target: Path | str) -> Layer 
     return None
 
 
+AUTHORING_COMMITTED_POLICY_LAYER_NAMES = frozenset(
+    {
+        "organization or tracker policy",
+        "repository policy",
+        "project or issue-set policy",
+    }
+)
+
+
 def authoring_authority_evidence(
     layers: list[Layer],
     *,
     plan_authority: str | None,
     target_layer: Layer | None,
+    allow_configured: bool = True,
 ) -> dict[str, Any]:
     if plan_authority == "operator":
         return {
@@ -3623,9 +3666,20 @@ def authoring_authority_evidence(
             "source": "operator",
             "authority": "operator",
         }
-    if target_layer is not None:
+    if allow_configured and target_layer is not None and target_layer.category in AUTHORING_TARGET_CATEGORIES:
         for layer in layers:
             if not layer.trusted:
+                continue
+            if layer.category == "committed durable config":
+                if layer.name not in AUTHORING_COMMITTED_POLICY_LAYER_NAMES:
+                    continue
+            elif (
+                layer.category == "local-only operator config"
+                and target_layer.category == "local-only operator config"
+            ):
+                if layer.name != "user/operator local overrides":
+                    continue
+            else:
                 continue
             if layer.precedence > target_layer.precedence:
                 continue
@@ -4540,7 +4594,12 @@ def config_apply_plan(
         refusal_codes = ordered_refusal_codes(
             [*plan_codes, "ownership_boundary_violation", "validation_failed", "partial_write_blocked"]
         )
-        authority_evidence = authoring_authority_evidence([], plan_authority=apply_authority, target_layer=None)
+        authority_evidence = authoring_authority_evidence(
+            [],
+            plan_authority=apply_authority,
+            target_layer=None,
+            allow_configured=False,
+        )
         if authority_evidence["status"] != "accepted":
             refusal_codes = ordered_refusal_codes([*refusal_codes, "missing_authority"])
         validation_result = validation_result_from_effective(
@@ -4619,7 +4678,12 @@ def config_apply_patch_layer_plan(
     value_errors = authoring_change_value_errors(changes, fragments) if fragments else []
     if path_errors or value_errors:
         plan_codes.append("validation_failed")
-    authority_evidence = authoring_authority_evidence(layers, plan_authority=apply_authority, target_layer=target_layer)
+    authority_evidence = authoring_authority_evidence(
+        layers,
+        plan_authority=apply_authority,
+        target_layer=target_layer,
+        allow_configured=False,
+    )
     if target_layer is None:
         effective = effective_config_from_layers(layers, fragments, requested_behavior="mutation") if fragments else {}
         validation_result = validation_result_from_effective(
@@ -4744,7 +4808,12 @@ def config_apply_create_layer_plan(
         schema_errors.append({"path": "change_payload.create_payload", "detail": "invalid layer metadata"})
         planned_layer = None
     change_codes = authoring_change_refusal_codes(changes, fragments=fragments) if changes else []
-    authority_evidence = authoring_authority_evidence(layers, plan_authority=apply_authority, target_layer=planned_layer)
+    authority_evidence = authoring_authority_evidence(
+        layers,
+        plan_authority=apply_authority,
+        target_layer=planned_layer,
+        allow_configured=False,
+    )
     if planned_layer is None:
         virtual_effective = effective_config_from_layers(layers, fragments, requested_behavior="mutation") if fragments else {}
         validation_result = validation_result_from_effective(
@@ -5351,7 +5420,7 @@ def mcp_tool_definitions() -> list[dict[str, Any]]:
                         "description": "Caller intent marker for local Config writes; actual write authorization comes from operator confirmation (such as the guard hook ask prompt) or direct CLI operator execution.",
                     },
                     "layer_paths": mcp_array_schema(
-                        "Optional explicit authored TOML layer paths evaluated alongside the target so Policy Authority locks in other layers are enforced at apply time."
+                        "Optional explicit authored TOML layer paths evaluated alongside the target so Policy Authority locks in other layers are enforced when supplied at apply time."
                     ),
                     "fragment_paths": mcp_fragment_paths_schema(min_items=0),
                 },
@@ -5961,6 +6030,12 @@ def add_allowed_root_argument(parser: argparse.ArgumentParser) -> None:
         "--allowed-root",
         help="Explicit operator-anchored directory containing eligible .toml write targets (defaults to current working directory).",
     )
+    parser.add_argument(
+        "--forbid-write-root",
+        action="append",
+        default=[],
+        help="Repeatable directory path where local Config writes are forbidden (for example, an installed plugin root).",
+    )
 
 
 def add_migration_arguments(parser: argparse.ArgumentParser, *, include_apply_flag: bool) -> None:
@@ -6138,6 +6213,12 @@ def run(
             allowed_root: Path | None = Path(raw_allowed_root)
         else:
             allowed_root = None
+        raw_forbidden_roots = getattr(args, "forbid_write_root", [])
+        forbidden_write_roots: list[Path] = []
+        for raw_forbidden_root in raw_forbidden_roots:
+            if not isinstance(raw_forbidden_root, str) or not raw_forbidden_root.strip():
+                raise ConfigError("--forbid-write-root must be a non-empty directory path")
+            forbidden_write_roots.append(Path(raw_forbidden_root))
         if operation == "config_diff":
             before = json.loads(Path(args.before).read_text(encoding="utf-8"))
             after = json.loads(Path(args.after).read_text(encoding="utf-8"))
@@ -6156,6 +6237,7 @@ def run(
                 requested_behavior=args.requested_behavior,
                 rationale=args.rationale,
                 allowed_root=allowed_root,
+                forbidden_write_roots=forbidden_write_roots,
             )
         elif operation == "create_layer":
             fragments = cli_fragments(args, required=True, display_operation=display_operation)
@@ -6170,6 +6252,7 @@ def run(
                 requested_behavior=args.requested_behavior,
                 rationale=args.rationale,
                 allowed_root=allowed_root,
+                forbidden_write_roots=forbidden_write_roots,
             )
         elif operation == "config_apply":
             plan = read_authoring_plan(args.plan, stdin=stdin)
@@ -6180,6 +6263,7 @@ def run(
                 fragments,
                 apply_authority=args.apply_authority,
                 allowed_root=allowed_root,
+                forbidden_write_roots=forbidden_write_roots,
             )
         else:
             fragments = cli_fragments(args, required=True, display_operation=display_operation)
@@ -6200,6 +6284,7 @@ def run(
                     apply=args.apply,
                     apply_authority=args.apply_authority,
                     allowed_root=allowed_root,
+                    forbidden_write_roots=forbidden_write_roots,
                 )
             elif operation == "config_validate":
                 payload = config_validation_report(

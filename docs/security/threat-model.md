@@ -174,19 +174,23 @@ equipment, and transient scan artifacts are instance-scoped evidence.
   reviewed-plan gates, and source precondition checks.
 - Config runtime -> local filesystem: `migrate config apply` and `config apply`
   may write only eligible local `.toml` sources contained within the
-  operator-anchored root (with no symlink parents or targets, the installed
-  plugin root forbidden for launcher-started MCP—direct CLI execution with
-  `--allowed-root` does not supply `--forbid-write-root`—and atomic no-replace
-  creation for `create-layer`) after explicit operator or configured authority.
-  Operator authority is the caller intent marker `apply_authority = "operator"`,
-  which the runtime checks only as a string; the host must enforce operator
-  confirmation for that marker (or CLI operator execution). Configured authority
-  comes from a trusted layer at or below the target layer's precedence (and not
-  later in source order at equal precedence) whose authority metadata sets
-  `config_migration_apply = "usable"` (migration apply) or
-  `config_authoring_plan = "usable"` (config apply). Writes also require
-  trusted provenance, usable projected Config across supplied `layer_paths`,
-  and final precondition checks.
+  operator-anchored root (with no `..` path segments, no symlink between the
+  root and the target, the installed plugin root forbidden for
+  launcher-started MCP, and atomic no-replace creation for `create-layer`,
+  which requires hard-link support in the destination filesystem; otherwise
+  fails without writing). `config apply` requires explicit operator authority:
+  the caller intent marker `apply_authority = "operator"`, which the runtime
+  checks only as a string; the host must enforce operator confirmation for that
+  marker (or CLI operator execution). Configured `config_authoring_plan =
+  "usable"` authorizes planning only, not `config apply`. `migrate config
+  apply` accepts either that same explicit operator authority (required by the
+  MCP `migrate.config_apply` schema) or, on the CLI/runtime API, configured
+  authority from a trusted layer at or below the target layer's precedence (and
+  not later in source order at equal precedence) whose authority metadata sets
+  `config_migration_apply = "usable"`. Writes also require trusted provenance,
+  usable projected Config across supplied `layer_paths`, and final precondition
+  checks. Direct CLI execution does not forbid the plugin root automatically;
+  pass `--forbid-write-root <dir>` to get the same protection.
 - Config runtime -> MCP surface: `mcp_tool_definitions()` and
   `call_mcp_tool()` expose typed parity for Config read, authoring,
   onboarding, migration-preview, migration-apply, and reviewed plan-artifact
@@ -358,7 +362,7 @@ projection of private or stale security evidence.
 | --- | --- | --- | --- | --- |
 | Agentworks Integrity Validation | `python3.14 tools/validate_agentworks_integrity.py` | Reviewed repo files -> validation decision | Reads Markdown/TOML/Python/TypeScript structure and validates path/link/status boundaries. | `tools/validate_agentworks_integrity.py` |
 | Agent Equipment Config CLI/runtime | `tools/agent_equipment_config.py` CLI or Python import | Caller-supplied config paths/fragments/plans -> policy decision or local Config write | Explicit-load contract; no discovery; source writes are limited to migration apply and reviewed plan-artifact apply. | `tools/agent_equipment_config.py`, `docs/equipment/agent-equipment-config.md` |
-| Config MCP parity helpers | `mcp_tool_definitions()` and `call_mcp_tool()` | MCP caller arguments -> typed Config operation | Closed-world schemas and operator-anchored write-target containment govern local write operations. The caller intent marker `apply_authority` is checked only as the string `"operator"`; the host must enforce operator confirmation, and the runtime does not verify it. Apply-time `layer_paths` policy evaluation also applies. | `tools/agent_equipment_config.py`, `specs/agent-equipment-config/mcp-tools.md` |
+| Config MCP parity helpers | `mcp_tool_definitions()` and `call_mcp_tool()` | MCP caller arguments -> typed Config operation | Closed-world schemas and operator-anchored write-target containment govern local write operations. The caller intent marker `apply_authority` is checked only as the string `"operator"`; the host must enforce operator confirmation, and the runtime does not verify it. Apply-time `layer_paths` policy evaluation also applies when supplied. | `tools/agent_equipment_config.py`, `specs/agent-equipment-config/mcp-tools.md` |
 | Issue Tracker Ops | `tools/issue_tracker_ops.py` CLI | Local command -> authenticated GitHub API read or mutation; Config preflight gates mutation-capable operations. | Defaults reads and writes to dry-run; `--execute` crosses network/auth boundary. | `tools/issue_tracker_ops.py`, `docs/agents/issue-tracker.md` |
 | Harness Capability Profile Manager Core | `tools/harness_capability_profiles.py` CLI | Scout/plan/replacement paths -> canonical profile writes | Root-relative path validation, symlink rejection, allowed mutation target checks. | `tools/harness_capability_profiles.py`, `specs/vanilla-harness-capability-profiles/` |
 | Hook and script templates | Future Smith copies or adapts templates | Template guidance -> future executable equipment | Templates are non-published scaffolds but can influence future privileged surfaces. | `templates/hook/hook.ts`, `templates/script/validate-example.py` |

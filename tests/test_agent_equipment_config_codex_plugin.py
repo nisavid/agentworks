@@ -667,15 +667,17 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             self.assertEqual(launcher.stdout, "")
             self.assertEqual(launcher.stderr, "")
 
-            for hooks_rel, placeholder in (
-                ("hooks/hooks.json", "${CLAUDE_PLUGIN_ROOT}"),
-                (".codex-plugin/hooks.json", "${PLUGIN_ROOT}"),
+            for hooks_rel, placeholder, env_key in (
+                ("hooks/hooks.json", "${CLAUDE_PLUGIN_ROOT}", "CLAUDE_PLUGIN_ROOT"),
+                (".codex-plugin/hooks.json", "${PLUGIN_ROOT}", "PLUGIN_ROOT"),
             ):
                 hooks = json.loads((plugin_root / hooks_rel).read_text(encoding="utf-8"))
-                command = hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+                hook_entry = hooks["hooks"]["PreToolUse"][0]["hooks"][0]
+                command = hook_entry["command"]
                 self.assertIn(placeholder, command)
-                args = shlex.split(command.replace(placeholder, str(plugin_root)))
-                self.assertEqual(args[0], "python3.14")
+                self.assertIn("timeout -k 1 5", command)
+                self.assertIn("exit 2", command)
+                self.assertEqual(hook_entry["timeout"], 10)
                 payload = {
                     "hook_event_name": "PreToolUse",
                     "tool_name": "mcp__agent_equipment_config__config.apply",
@@ -692,13 +694,17 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
                             }
                         )
                         guard = subprocess.run(
-                            [sys.executable, *args[1:]],
+                            command,
+                            shell=True,
                             input=json.dumps(payload),
                             cwd=plugin_root,
-                            env={},
+                            env={
+                                "PATH": str(Path(sys.executable).parent) + os.pathsep + os.defpath,
+                                env_key: str(plugin_root),
+                            },
                             capture_output=True,
                             text=True,
-                            timeout=5,
+                            timeout=10,
                         )
                         self.assertEqual(guard.returncode, 0, guard.stderr)
                         self.assertEqual(guard.stderr, "")
@@ -1683,6 +1689,24 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
         self.assertIn("agent_equipment_config_codex_plugin:hooks:PreToolUse:command", names)
         self.assertIn("agent_equipment_config_codex_plugin:codex_hooks:PreToolUse:command", names)
         self.assertIn("agent_equipment_config_codex_plugin:manifest:hooks", names)
+
+    def test_validator_enforces_hook_timeout_of_10_seconds(self):
+        for bad_timeout in (None, 5, 30, True, "10"):
+            with self.subTest(bad_timeout=bad_timeout), tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                self.write_valid_plugin_fixture(root)
+                for hooks_rel in ("hooks/hooks.json", ".codex-plugin/hooks.json"):
+                    hooks = json.loads((root / PLUGIN_ROOT / hooks_rel).read_text(encoding="utf-8"))
+                    if bad_timeout is None:
+                        hooks["hooks"]["PreToolUse"][0]["hooks"][0].pop("timeout", None)
+                    else:
+                        hooks["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = bad_timeout
+                    self.write_json(root, PLUGIN_ROOT / hooks_rel, hooks)
+
+                results = validator.validate_agent_equipment_config_codex_plugin(root)
+                names = {r.name for r in results if not r.ok}
+                self.assertIn("agent_equipment_config_codex_plugin:hooks:PreToolUse:timeout", names)
+                self.assertIn("agent_equipment_config_codex_plugin:codex_hooks:PreToolUse:timeout", names)
 
     def test_live_stock_record_requires_plugin_skill_launcher_hook_and_gear_up_paths(self):
         repo_root = Path(__file__).resolve().parents[1]
@@ -2930,7 +2954,7 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
         decision = json.loads(stdout.getvalue())
         self.assertEqual("deny", decision["hookSpecificOutput"]["permissionDecision"])
 
-        control_only_ask = hook.evaluate(
+        control_only_denied = hook.evaluate(
             {
                 "hook_event_name": "PreToolUse",
                 "tool_name": "mcp__agent_equipment_config__config.apply",
@@ -2940,10 +2964,272 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                 },
             }
         )
-        self.assertIsNotNone(control_only_ask)
-        self.assertEqual("ask", control_only_ask["hookSpecificOutput"]["permissionDecision"])
-        self.assertIn("local write", control_only_ask["hookSpecificOutput"]["permissionDecisionReason"])
-        self.assertIn("unspecified target", control_only_ask["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIsNotNone(control_only_denied)
+        self.assertEqual("deny", control_only_denied["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("disallowed", control_only_denied["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_hook_ask_prompt_reports_policy_layers_and_migration_target_count(self):
+        hook = self.load_hook()
+
+        for layer_paths in (None, []):
+            with self.subTest(layer_paths=layer_paths):
+                tool_input: dict[str, object] = {
+                    "apply_authority": "operator",
+                    "plan": {"plan_kind": "patch-layer", "source_target": "local.toml"},
+                }
+                if layer_paths is not None:
+                    tool_input["layer_paths"] = layer_paths
+                decision = hook.evaluate(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "mcp__agent_equipment_config__config.apply",
+                        "tool_input": tool_input,
+                    }
+                )
+                self.assertEqual("ask", decision["hookSpecificOutput"]["permissionDecision"])
+                self.assertIn(
+                    "no policy layers supplied; locks in other layers not checked",
+                    decision["hookSpecificOutput"]["permissionDecisionReason"],
+                )
+
+        with_layers = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__config.apply",
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "plan": {"plan_kind": "patch-layer", "source_target": "local.toml"},
+                    "layer_paths": ["repo.toml", "local.toml"],
+                },
+            }
+        )
+        self.assertEqual("ask", with_layers["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("policy_layers=2", with_layers["hookSpecificOutput"]["permissionDecisionReason"])
+
+        mig_five = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "layer_paths": [f"layer{i}.toml" for i in range(5)],
+                },
+            }
+        )
+        self.assertEqual("ask", mig_five["hookSpecificOutput"]["permissionDecision"])
+        reason = mig_five["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("targets=5", reason)
+        for i in range(5):
+            self.assertIn(f"layer{i}.toml", reason)
+
+    def test_hook_denies_overlength_targets_disallowed_unicode_and_excess_migration_layers(self):
+        hook = self.load_hook()
+
+        # Exactly 200-char target is allowed; 201-char target (and space-padded 201-char target) is denied.
+        target_200 = "a" * 195 + ".toml"
+        self.assertEqual(len(target_200), 200)
+        ok_200 = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__config.apply",
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "plan": {"plan_kind": "patch-layer", "source_target": target_200},
+                },
+            }
+        )
+        self.assertEqual("ask", ok_200["hookSpecificOutput"]["permissionDecision"])
+
+        for bad_target in ("a" * 196 + ".toml", " " * 195 + "a.toml"):
+            with self.subTest(overlength_target_len=len(bad_target)):
+                denied = hook.evaluate(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "mcp__agent_equipment_config__config.apply",
+                        "tool_input": {
+                            "apply_authority": "operator",
+                            "plan": {"plan_kind": "patch-layer", "source_target": bad_target},
+                        },
+                    }
+                )
+                self.assertEqual("deny", denied["hookSpecificOutput"]["permissionDecision"])
+                self.assertIn("exceeds maximum length", denied["hookSpecificOutput"]["permissionDecisionReason"])
+
+        denied_kind = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__config.apply",
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "plan": {"plan_kind": "k" * 65, "source_target": "local.toml"},
+                },
+            }
+        )
+        self.assertEqual("deny", denied_kind["hookSpecificOutput"]["permissionDecision"])
+
+        for label, bad_text in (
+            ("bidi_rlo", "config/\u202erepo.toml"),
+            ("bidi_lri", "config/\u2066repo.toml"),
+            ("zwsp", "config/re\u200bpo.toml"),
+            ("bom", "\ufeffconfig/repo.toml"),
+            ("control_newline", "config/repo.toml\nnext"),
+            ("control_tab", "config/\trepo.toml"),
+            ("non_printable_nbsp", "config/\u00a0repo.toml"),
+            ("line_separator", "config/\u2028repo.toml"),
+        ):
+            with self.subTest(tool="config.apply", label=label):
+                denied = hook.evaluate(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "mcp__agent_equipment_config__config.apply",
+                        "tool_input": {
+                            "apply_authority": "operator",
+                            "plan": {"plan_kind": "patch-layer", "source_target": bad_text},
+                        },
+                    }
+                )
+                self.assertEqual("deny", denied["hookSpecificOutput"]["permissionDecision"])
+                self.assertIn("disallowed", denied["hookSpecificOutput"]["permissionDecisionReason"])
+
+            with self.subTest(tool="migrate.config_apply", label=label):
+                denied_mig = hook.evaluate(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                        "tool_input": {
+                            "apply_authority": "operator",
+                            "layer_paths": [bad_text],
+                        },
+                    }
+                )
+                self.assertEqual("deny", denied_mig["hookSpecificOutput"]["permissionDecision"])
+                self.assertIn("disallowed", denied_mig["hookSpecificOutput"]["permissionDecisionReason"])
+
+        denied_mig_len = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "layer_paths": ["a" * 196 + ".toml"],
+                },
+            }
+        )
+        self.assertEqual("deny", denied_mig_len["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("exceeds maximum length", denied_mig_len["hookSpecificOutput"]["permissionDecisionReason"])
+
+        denied_mig_count = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "layer_paths": [f"layer{i}.toml" for i in range(6)],
+                },
+            }
+        )
+        self.assertEqual("deny", denied_mig_count["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("maximum 5", denied_mig_count["hookSpecificOutput"]["permissionDecisionReason"])
+
+        denied_apply_layer_entry = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__config.apply",
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "plan": {"plan_kind": "patch-layer", "source_target": "local.toml"},
+                    "layer_paths": ["repo\u200b.toml"],
+                },
+            }
+        )
+        self.assertEqual("deny", denied_apply_layer_entry["hookSpecificOutput"]["permissionDecision"])
+
+    def test_hook_fail_closed_exit_2_on_alarm_timeout_missing_interpreter_and_base_exception(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        guard_script = repo_root / HOOK_PATH
+
+        # 1. Hung stdin hits internal SIGALRM timeout and exits 2 with fail-closed deny JSON.
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-B", str(guard_script)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={},
+        )
+        try:
+            returncode = proc.wait(timeout=8)
+            stdout_bytes = proc.stdout.read() if proc.stdout is not None else b""
+            stderr_bytes = proc.stderr.read() if proc.stderr is not None else b""
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+        self.assertEqual(returncode, 2)
+        decision = json.loads(stdout_bytes.decode("utf-8"))
+        self.assertEqual("deny", decision["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("timed out", decision["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIn("timed out", stderr_bytes.decode("utf-8"))
+
+        # 2. Both hook wrapper commands exit 2 when interpreter is missing or crashes.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            timeout_only_bin = root / "timeout-only-bin"
+            timeout_only_bin.mkdir()
+            timeout_bin = shutil.which("timeout")
+            if timeout_bin is not None:
+                (timeout_only_bin / "timeout").symlink_to(timeout_bin)
+            crash_bin = root / "crash-bin"
+            crash_bin.mkdir()
+            fake_python = crash_bin / "python3.14"
+            fake_python.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            fake_python.chmod(0o755)
+            if timeout_bin is not None:
+                (crash_bin / "timeout").symlink_to(timeout_bin)
+
+            for hooks_rel, env_key in (
+                ("hooks/hooks.json", "CLAUDE_PLUGIN_ROOT"),
+                (".codex-plugin/hooks.json", "PLUGIN_ROOT"),
+            ):
+                hooks = json.loads((repo_root / PLUGIN_ROOT / hooks_rel).read_text(encoding="utf-8"))
+                command = hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+                for label, path_env in (
+                    ("missing_interpreter_empty_path", "/nonexistent"),
+                    ("missing_interpreter_with_timeout", str(timeout_only_bin)),
+                    ("crashing_interpreter", str(crash_bin)),
+                ):
+                    with self.subTest(hooks_rel=hooks_rel, case=label):
+                        res = subprocess.run(
+                            command,
+                            shell=True,
+                            cwd=tmpdir,
+                            env={"PATH": path_env, env_key: str(repo_root / PLUGIN_ROOT)},
+                            input="{}",
+                            text=True,
+                            capture_output=True,
+                            timeout=10,
+                        )
+                        self.assertEqual(res.returncode, 2, res.stderr)
+                        self.assertIn("failed closed", res.stderr)
+
+        # 3. Top-level BaseException and unexpected SystemExit fail closed with exit 2.
+        hook = self.load_hook()
+        for exc in (KeyboardInterrupt("interrupted"), SystemExit(1), BaseException("fatal")):
+            with self.subTest(exc=type(exc).__name__):
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with (
+                    mock.patch.object(hook, "main", side_effect=exc),
+                    mock.patch.object(hook.sys, "stdout", stdout),
+                    mock.patch.object(hook.sys, "stderr", stderr),
+                ):
+                    code = hook.run_entrypoint()
+                self.assertEqual(code, 2)
+                decision = json.loads(stdout.getvalue())
+                self.assertEqual("deny", decision["hookSpecificOutput"]["permissionDecision"])
+                self.assertIn("failed closed", stderr.getvalue())
 
 
 class AgentEquipmentConfigRoutingSkillTests(unittest.TestCase):
