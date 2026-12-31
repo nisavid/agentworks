@@ -143,7 +143,8 @@ Normative `agentworks.config.schema-fragment.v1` summary:
   object field names forbid `enum`, value predicates, and `allowed_combinations`.
 - **Migration keys (`migrations[]`):** required positive integer
   `from_version` (`< version`, unique) and non-empty `note`; optional
-  `field_renames` mapping source field names to declared target fields.
+  `field_renames` mapping source field names to declared scalar target fields
+  (`string`, `integer`, `number`, `boolean`) without rename chains.
 - **Semantic rule keys (`semantic_rules[]`):** required `kind` (`require_when`,
   `allowed_combinations`, `mutually_exclusive`, `forbid_when`) and non-empty
   `message`; optional unique `id` (`^[a-zA-Z0-9_.-]{1,64}$`),

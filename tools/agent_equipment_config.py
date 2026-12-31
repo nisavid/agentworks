@@ -1032,6 +1032,11 @@ def schema_fragment_from_descriptor(
                     raise ConfigError(
                         f"{mig_label}.field_renames target {new_name!r} is not declared in fields"
                     )
+                if parsed_fields[new_name].type in {"object", "array"}:
+                    raise ConfigError(
+                        f"{mig_label}.field_renames target {new_name!r} has type {parsed_fields[new_name].type!r}; "
+                        "declarative migrations only support scalar field renames"
+                    )
                 if new_name in seen_targets:
                     raise ConfigError(f"{mig_label}.field_renames has duplicate target field {new_name!r}")
                 seen_targets.add(new_name)

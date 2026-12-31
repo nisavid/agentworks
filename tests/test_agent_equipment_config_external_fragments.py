@@ -1788,6 +1788,68 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
             with self.assertRaisesRegex(agent_equipment_config.ConfigError, "cannot chain renames"):
                 agent_equipment_config.load_schema_fragment(chained)
 
+    def test_rejects_object_and_array_migration_field_renames(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            object_rename = self.write_json(
+                root,
+                "object_rename.json",
+                self.minimal_descriptor(
+                    namespace="obj_mig_ns",
+                    version=2,
+                    fields={
+                        "mode": {"type": "string", "required": True},
+                        "new_handle": {"type": "object", "secret_reference": True},
+                    },
+                    migrations=[
+                        {
+                            "from_version": 1,
+                            "field_renames": {"old_handle": "new_handle"},
+                            "note": "unsupported object table rename",
+                        }
+                    ],
+                ),
+            )
+            array_rename = self.write_json(
+                root,
+                "array_rename.json",
+                self.minimal_descriptor(
+                    namespace="arr_mig_ns",
+                    version=2,
+                    fields={
+                        "mode": {"type": "string", "required": True},
+                        "new_items": {"type": "array"},
+                    },
+                    migrations=[
+                        {
+                            "from_version": 1,
+                            "field_renames": {"old_items": "new_items"},
+                            "note": "unsupported array rename",
+                        }
+                    ],
+                ),
+            )
+            for label, path in (("object", object_rename), ("array", array_rename)):
+                with self.subTest(case=label):
+                    with self.assertRaisesRegex(
+                        agent_equipment_config.ConfigError,
+                        "declarative migrations only support scalar field renames",
+                    ):
+                        agent_equipment_config.load_schema_fragment(path)
+
+                    code, _payload, err = self.run_cli_json(
+                        ["migrate", "config", "preview", "--schema-fragment", str(path)]
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertIn("only support scalar field renames", err)
+
+                    mcp_res = agent_equipment_config.call_mcp_tool(
+                        "migrate.config_preview",
+                        {"layer_paths": [], "fragment_paths": [str(path)]},
+                    )
+                    self.assertTrue(mcp_res["isError"])
+                    self.assertIn(agent_equipment_config.MCP_FRAGMENT_LOAD_ERROR, mcp_res["content"][0]["text"])
+
     def test_config_apply_requires_all_reviewed_effective_namespaces(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
