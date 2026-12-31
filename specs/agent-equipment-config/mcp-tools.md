@@ -115,8 +115,9 @@ projection.
 Classification: read-only. Auth source: none. Side effects: none. Approval
 requirements: none.
 
-Failure modes: input validation failure, config parse failure, schema conflict,
-policy diagnostic, secret boundary violation.
+Failure modes: input validation failure, config parse failure, schema fragment
+validation failure, schema conflict, policy diagnostic, secret boundary
+violation.
 
 ### `config.validate`
 
@@ -127,8 +128,9 @@ readiness, fragment readiness, diagnostics, and enforcement projection.
 Classification: read-only. Auth source: none. Side effects: none. Approval
 requirements: none.
 
-Failure modes: input validation failure, config parse failure, blocking
-validation, policy diagnostic, secret boundary violation.
+Failure modes: input validation failure, config parse failure, schema fragment
+validation failure, blocking validation, policy diagnostic, secret boundary
+violation.
 
 ### `config.diff`
 
@@ -148,8 +150,8 @@ Config onboarding.
 Classification: read-only. Auth source: none. Side effects: none. Approval
 requirements: none.
 
-Failure modes: input validation failure, config parse failure, unknown revise
-section, policy diagnostic.
+Failure modes: input validation failure, config parse failure, schema fragment
+validation failure, unknown revise section, policy diagnostic.
 
 ### `migrate.config_preview`
 
@@ -159,8 +161,8 @@ and audit records without rewriting sources.
 Classification: read-only. Auth source: none. Side effects: none. Approval
 requirements: none.
 
-Failure modes: input validation failure, config parse failure, migration
-refusal, policy diagnostic.
+Failure modes: input validation failure, config parse failure, schema fragment
+validation failure, migration refusal, policy diagnostic.
 
 ### `migrate.config_apply`
 
@@ -175,9 +177,9 @@ effects: eligible local TOML source rewrite. Approval requirements: per-call
 Mutation gate: eligible source category, trusted provenance, usable projected
 Config, per-call apply authority, and final source precondition check.
 
-Failure modes: input validation failure, config parse failure, missing
-migration apply authority, ineligible source refusal, source precondition
-failure, partial local write failure.
+Failure modes: input validation failure, config parse failure, schema fragment
+validation failure, missing migration apply authority, ineligible source
+refusal, source precondition failure, partial local write failure.
 
 Rollback: restore the source file from version control or the recorded diff.
 
@@ -394,10 +396,10 @@ Classification: read-only. MCP annotations: `readOnlyHint = true`,
 `openWorldHint = false`. Destructive and idempotent hints are unnecessary for
 this read-only tool.
 Auth source: none. Side effects: none. Approval requirements: none. Failure
-modes: MCP input validation failure, unknown fragment, malformed change path,
-unknown schema namespace or field, invalid value, non-deterministic duplicate
-paths, direct secret value, provider credential material, or provider mutation
-attempt.
+modes: MCP input validation failure, unknown fragment, schema fragment
+validation failure, malformed change path, unknown schema namespace or field,
+invalid value, non-deterministic duplicate paths, direct secret value,
+provider credential material, or provider mutation attempt.
 
 ### `config.patch`
 
@@ -464,11 +466,12 @@ hints are unnecessary for this read-only tool. Auth source: optional per-call
 evidence in the supplied layers. Side effects: local source reads only.
 Approval requirements: no write approval; human or harness review is required
 before the emitted plan is passed to `config.apply`. Failure modes: MCP input
-validation failure, config parse failure, unknown fragment, target not present
-in explicit `layer_paths`, ineligible source category, untrusted source,
-missing plan authority, safety status blocking, planned-source validation
-failure, secret-boundary violation, ownership-boundary violation,
-non-deterministic duplicate paths, and unsupported source categories.
+validation failure, config parse failure, unknown fragment, schema fragment
+validation failure, target not present in explicit `layer_paths`, ineligible
+source category, untrusted source, missing plan authority, safety status
+blocking, planned-source validation failure, secret-boundary violation,
+ownership-boundary violation, non-deterministic duplicate paths, and
+unsupported source categories.
 
 ### `config.create_layer`
 
@@ -543,9 +546,10 @@ existence check and optional explicit layer reads only. Approval requirements:
 no write approval; human or harness review is required before the emitted plan
 is passed to `config.apply`. Failure modes: MCP input validation failure,
 destination already exists, unsupported destination category, unknown fragment,
-malformed change path, missing plan authority, safety status blocking,
-planned-source validation failure, secret-boundary violation, provider mutation
-attempt, non-deterministic duplicate paths, and unsupported source categories.
+schema fragment validation failure, malformed change path, missing plan
+authority, safety status blocking, planned-source validation failure,
+secret-boundary violation, provider mutation attempt, non-deterministic
+duplicate paths, and unsupported source categories.
 
 ### `config.apply`
 
@@ -631,11 +635,12 @@ post-change effective Config for the requested behavior, secret-boundary
 validation, all-or-nothing refusal handling, atomic local write, and mutation
 audit emission.
 
-Failure modes: MCP input validation failure, malformed plan artifact,
-`unsupported_plan_kind`, missing apply authority, source category ineligible,
-source untrusted, ownership boundary violation, `source_changed`, safety status
-blocking, validation failure, secret-boundary violation, provider mutation
-attempt, `partial_write_blocked`, and local filesystem write failure.
+Failure modes: MCP input validation failure, malformed plan artifact, schema
+fragment validation failure, `unsupported_plan_kind`, missing apply authority,
+source category ineligible, source untrusted, ownership boundary violation,
+`source_changed`, safety status blocking, validation failure, secret-boundary
+violation, provider mutation attempt, `partial_write_blocked`, and local
+filesystem write failure.
 
 Rollback: for committed durable config, revert the committed config change or
 restore the recorded diff from version control. For local-only operator config,

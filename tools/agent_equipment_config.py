@@ -116,10 +116,13 @@ MISSING = object()
 SCHEMA_FRAGMENT_SCHEMA_VERSION = "agentworks.config.schema-fragment.v1"
 RESERVED_FRAGMENT_NAMESPACES = frozenset({"agent_equipment_config"})
 MAX_SCHEMA_FRAGMENT_BYTES = 262_144
+MAX_SCHEMA_FRAGMENT_PARSE_DEPTH = 64
 MAX_SCHEMA_FRAGMENT_FIELDS = 256
 MAX_SCHEMA_FRAGMENT_ENUM_ITEMS = 128
 MAX_SCHEMA_FRAGMENT_MIGRATIONS = 64
 MAX_SCHEMA_FRAGMENT_SEMANTIC_RULES = 128
+MAX_SCHEMA_FRAGMENT_MUTEX_FIELDS = 16
+MAX_SCHEMA_FRAGMENT_COMBINATION_FIELDS = 8
 MAX_SCHEMA_FRAGMENT_COMBINATIONS = 128
 MAX_SCHEMA_FRAGMENT_VALUE_DEPTH = 16
 VALID_FIELD_TYPES = frozenset({"string", "integer", "number", "boolean", "object", "array"})
@@ -332,12 +335,17 @@ def json_object_pairs_no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, A
 
 
 def read_schema_fragment_file(path: Path) -> tuple[str, str]:
+    path_text = str(path)
+    if "\x00" in path_text:
+        raise ConfigError("schema fragment path must not contain NUL bytes")
     suffix = path.suffix.lower()
     if suffix not in {".json", ".toml"}:
         raise ConfigError(f"{path}: schema fragment descriptor must have .json or .toml extension")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
+    except ValueError as exc:
+        raise ConfigError(f"{path}: invalid schema fragment path: {exc}") from exc
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise ConfigError(f"{path}: schema fragment path must not be a symlink") from exc
@@ -376,7 +384,107 @@ def read_schema_fragment_file(path: Path) -> tuple[str, str]:
     return suffix, text
 
 
+def check_schema_fragment_nesting_depth(text: str, suffix: str, path: Path) -> None:
+    depth = 0
+    index = 0
+    length = len(text)
+    if suffix == ".json":
+        in_string = False
+        escape = False
+        while index < length:
+            ch = text[index]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+            else:
+                if ch == '"':
+                    in_string = True
+                elif ch in "{[":
+                    depth += 1
+                    if depth > MAX_SCHEMA_FRAGMENT_PARSE_DEPTH:
+                        raise ConfigError(f"{path}: schema fragment exceeds maximum nesting depth")
+                elif ch in "}]":
+                    depth = max(0, depth - 1)
+            index += 1
+        return
+
+    # TOML scanner: skip #, "...", """...""", '...', and '''...'''
+    while index < length:
+        ch = text[index]
+        if ch == "#":
+            newline = text.find("\n", index + 1)
+            if newline == -1:
+                break
+            index = newline + 1
+            continue
+        if ch == '"':
+            if text[index : index + 3] == '"""':
+                index += 3
+                escape = False
+                while index < length:
+                    c = text[index]
+                    if escape:
+                        escape = False
+                        index += 1
+                    elif c == "\\":
+                        escape = True
+                        index += 1
+                    elif text[index : index + 3] == '"""':
+                        index += 3
+                        extra = 0
+                        while extra < 2 and index < length and text[index] == '"':
+                            index += 1
+                            extra += 1
+                        break
+                    else:
+                        index += 1
+                continue
+            index += 1
+            escape = False
+            while index < length:
+                c = text[index]
+                if escape:
+                    escape = False
+                elif c == "\\":
+                    escape = True
+                elif c == '"':
+                    index += 1
+                    break
+                index += 1
+            continue
+        if ch == "'":
+            if text[index : index + 3] == "'''":
+                index += 3
+                while index < length:
+                    if text[index : index + 3] == "'''":
+                        index += 3
+                        extra = 0
+                        while extra < 2 and index < length and text[index] == "'":
+                            index += 1
+                            extra += 1
+                        break
+                    index += 1
+                continue
+            end_quote = text.find("'", index + 1)
+            if end_quote == -1:
+                break
+            index = end_quote + 1
+            continue
+        if ch in "{[":
+            depth += 1
+            if depth > MAX_SCHEMA_FRAGMENT_PARSE_DEPTH:
+                raise ConfigError(f"{path}: schema fragment exceeds maximum nesting depth")
+        elif ch in "}]":
+            depth = max(0, depth - 1)
+        index += 1
+
+
 def parse_schema_fragment_text(path: Path, suffix: str, text: str) -> dict[str, Any]:
+    check_schema_fragment_nesting_depth(text, suffix, path)
     if suffix == ".json":
         try:
             parsed = json.loads(
@@ -384,11 +492,15 @@ def parse_schema_fragment_text(path: Path, suffix: str, text: str) -> dict[str, 
                 object_pairs_hook=json_object_pairs_no_duplicates,
                 parse_constant=reject_json_constant,
             )
+        except RecursionError as exc:
+            raise ConfigError(f"{path}: schema fragment exceeds maximum nesting depth") from exc
         except (JSONDecodeError, ConfigError) as exc:
             raise ConfigError(f"{path}: could not parse JSON schema fragment: {exc}") from exc
     else:
         try:
             parsed = tomllib.loads(text)
+        except RecursionError as exc:
+            raise ConfigError(f"{path}: schema fragment exceeds maximum nesting depth") from exc
         except tomllib.TOMLDecodeError as exc:
             raise ConfigError(f"{path}: could not parse TOML schema fragment: {exc}") from exc
     if not isinstance(parsed, dict):
@@ -402,6 +514,66 @@ def validate_closed_keys(mapping: dict[str, Any], allowed: frozenset[str], label
         raise ConfigError(f"{label}: unknown key(s): {', '.join(unknown)}")
 
 
+def field_is_secret_reference_only(field_name: str, field_type: str, is_secret_ref: bool) -> bool:
+    return is_secret_ref or (field_type == "object" and sensitive_key(field_name))
+
+
+def validate_descriptor_field_value(
+    value: Any,
+    *,
+    field_name: str,
+    field_type: str,
+    is_secret_ref: bool,
+    namespace: str,
+    label: str,
+) -> None:
+    check_json_value_bounds(value, label)
+    if not type_matches(value, field_type):
+        raise ConfigError(f"{label} must match field type {field_type!r}")
+    field_path = f"{namespace}.{field_name}"
+    strict_secret_violation = (
+        (field_type == "object" or is_secret_ref)
+        and authoring_secret_reference_violation(
+            field_path,
+            value,
+            declared_secret_reference=is_secret_ref,
+        )
+    )
+    if strict_secret_violation or direct_sensitive_value(value, field_path):
+        raise ConfigError(f"{label} must not embed direct secret values")
+
+
+def parse_rule_field_list(
+    raw_fields: Any,
+    fields: dict[str, FieldSpec],
+    label: str,
+    *,
+    min_items: int,
+    max_items: int | None = None,
+    forbid_secret_reference_only: bool = False,
+) -> tuple[str, ...]:
+    if not isinstance(raw_fields, list) or len(raw_fields) < min_items:
+        if min_items == 0:
+            raise ConfigError(f"{label} must be an array")
+        raise ConfigError(f"{label} must be an array of at least {min_items} declared fields")
+    if max_items is not None and len(raw_fields) > max_items:
+        raise ConfigError(f"{label} exceeds maximum of {max_items} fields")
+    parsed: list[str] = []
+    for index, field_name in enumerate(raw_fields):
+        if not isinstance(field_name, str) or field_name not in fields:
+            raise ConfigError(f"{label}[{index}] references unknown field {field_name!r}")
+        if forbid_secret_reference_only and field_is_secret_reference_only(
+            field_name,
+            fields[field_name].type,
+            fields[field_name].secret_reference,
+        ):
+            raise ConfigError(f"{label}[{index}] cannot reference secret_reference field {field_name!r}")
+        if field_name in parsed:
+            raise ConfigError(f"{label} contains duplicate {field_name!r}")
+        parsed.append(field_name)
+    return tuple(parsed)
+
+
 def parse_declarative_predicate(
     raw: Any,
     field_name: str,
@@ -409,7 +581,7 @@ def parse_declarative_predicate(
     namespace: str,
     label: str,
 ) -> dict[str, Any]:
-    field_path = f"{namespace}.{field_name}"
+    secret_only = field_is_secret_reference_only(field_name, field_spec.type, field_spec.secret_reference)
     if isinstance(raw, dict):
         if not raw:
             raise ConfigError(f"{label}: predicate must not be empty")
@@ -421,18 +593,21 @@ def parse_declarative_predicate(
                     raise ConfigError(f"{label}.present must be a boolean")
                 predicate["present"] = operand
                 continue
-            if field_spec.secret_reference:
+            if secret_only:
                 raise ConfigError(
                     f"{label}.{op}: secret_reference fields only support 'present' predicates"
                 )
             if op in {"equals", "not_equals"}:
                 if operand is None:
                     raise ConfigError(f"{label}.{op} must not be null; use {{'present': false}} instead")
-                check_json_value_bounds(operand, f"{label}.{op}")
-                if not type_matches(operand, field_spec.type):
-                    raise ConfigError(f"{label}.{op} must match field type {field_spec.type!r}")
-                if direct_sensitive_value(operand, field_path):
-                    raise ConfigError(f"{label}.{op} must not embed direct secret values")
+                validate_descriptor_field_value(
+                    operand,
+                    field_name=field_name,
+                    field_type=field_spec.type,
+                    is_secret_ref=field_spec.secret_reference,
+                    namespace=namespace,
+                    label=f"{label}.{op}",
+                )
                 predicate[op] = operand
             elif op in {"in", "not_in"}:
                 if not isinstance(operand, list) or not operand:
@@ -442,22 +617,28 @@ def parse_declarative_predicate(
                 for index, item in enumerate(operand):
                     if item is None:
                         raise ConfigError(f"{label}.{op}[{index}] must not be null")
-                    check_json_value_bounds(item, f"{label}.{op}[{index}]")
-                    if not type_matches(item, field_spec.type):
-                        raise ConfigError(f"{label}.{op}[{index}] must match field type {field_spec.type!r}")
-                    if direct_sensitive_value(item, field_path):
-                        raise ConfigError(f"{label}.{op}[{index}] must not embed direct secret values")
+                    validate_descriptor_field_value(
+                        item,
+                        field_name=field_name,
+                        field_type=field_spec.type,
+                        is_secret_ref=field_spec.secret_reference,
+                        namespace=namespace,
+                        label=f"{label}.{op}[{index}]",
+                    )
                 predicate[op] = operand
         return predicate
-    if field_spec.secret_reference:
+    if secret_only:
         raise ConfigError(f"{label}: secret_reference fields only support {{'present': true|false}} predicates")
     if raw is None:
         raise ConfigError(f"{label}: predicate value must not be null; use {{'present': false}} instead")
-    check_json_value_bounds(raw, label)
-    if not type_matches(raw, field_spec.type):
-        raise ConfigError(f"{label}: predicate value must match field type {field_spec.type!r}")
-    if direct_sensitive_value(raw, field_path):
-        raise ConfigError(f"{label}: predicate value must not embed direct secret values")
+    validate_descriptor_field_value(
+        raw,
+        field_name=field_name,
+        field_type=field_spec.type,
+        is_secret_ref=field_spec.secret_reference,
+        namespace=namespace,
+        label=f"{label}: predicate value",
+    )
     return {"equals": raw}
 
 
@@ -542,16 +723,12 @@ def parse_declarative_semantic_rule(
         )
 
     if kind == "require_when":
-        raw_req_fields = raw.get("require_fields", [])
-        if not isinstance(raw_req_fields, list):
-            raise ConfigError(f"{label}.require_fields must be an array")
-        req_fields: list[str] = []
-        for index, field_name in enumerate(raw_req_fields):
-            if not isinstance(field_name, str) or field_name not in fields:
-                raise ConfigError(f"{label}.require_fields[{index}] references unknown field {field_name!r}")
-            if field_name in req_fields:
-                raise ConfigError(f"{label}.require_fields contains duplicate {field_name!r}")
-            req_fields.append(field_name)
+        req_fields = parse_rule_field_list(
+            raw.get("require_fields", []),
+            fields,
+            f"{label}.require_fields",
+            min_items=0,
+        )
         req_values: dict[str, dict[str, Any]] = {}
         if "require_values" in raw:
             req_values = parse_declarative_condition_map(
@@ -570,7 +747,7 @@ def parse_declarative_semantic_rule(
             id=rule_id,
             path=rule_path,
             when=when_map,
-            require_fields=tuple(req_fields),
+            require_fields=req_fields,
             require_values=req_values,
         )
 
@@ -587,18 +764,13 @@ def parse_declarative_semantic_rule(
         )
 
     if kind == "mutually_exclusive":
-        raw_fields = raw.get("fields")
-        if not isinstance(raw_fields, list) or len(raw_fields) < 2:
-            raise ConfigError(f"{label}.fields must be an array of at least 2 declared fields")
-        if len(raw_fields) > 16:
-            raise ConfigError(f"{label}.fields exceeds maximum of 16 fields")
-        parsed_fields: list[str] = []
-        for index, field_name in enumerate(raw_fields):
-            if not isinstance(field_name, str) or field_name not in fields:
-                raise ConfigError(f"{label}.fields[{index}] references unknown field {field_name!r}")
-            if field_name in parsed_fields:
-                raise ConfigError(f"{label}.fields contains duplicate {field_name!r}")
-            parsed_fields.append(field_name)
+        parsed_fields = parse_rule_field_list(
+            raw.get("fields"),
+            fields,
+            f"{label}.fields",
+            min_items=2,
+            max_items=MAX_SCHEMA_FRAGMENT_MUTEX_FIELDS,
+        )
         return DeclarativeSemanticRule(
             kind=kind,
             message=message,
@@ -606,24 +778,18 @@ def parse_declarative_semantic_rule(
             id=rule_id,
             path=rule_path,
             when=when_map,
-            fields=tuple(parsed_fields),
+            fields=parsed_fields,
         )
 
     # kind == "allowed_combinations"
-    raw_fields = raw.get("fields")
-    if not isinstance(raw_fields, list) or len(raw_fields) < 2:
-        raise ConfigError(f"{label}.fields must be an array of at least 2 declared fields")
-    if len(raw_fields) > 8:
-        raise ConfigError(f"{label}.fields exceeds maximum of 8 fields")
-    combo_fields: list[str] = []
-    for index, field_name in enumerate(raw_fields):
-        if not isinstance(field_name, str) or field_name not in fields:
-            raise ConfigError(f"{label}.fields[{index}] references unknown field {field_name!r}")
-        if fields[field_name].secret_reference:
-            raise ConfigError(f"{label}.fields[{index}] cannot reference secret_reference field {field_name!r}")
-        if field_name in combo_fields:
-            raise ConfigError(f"{label}.fields contains duplicate {field_name!r}")
-        combo_fields.append(field_name)
+    combo_fields = parse_rule_field_list(
+        raw.get("fields"),
+        fields,
+        f"{label}.fields",
+        min_items=2,
+        max_items=MAX_SCHEMA_FRAGMENT_COMBINATION_FIELDS,
+        forbid_secret_reference_only=True,
+    )
     raw_combos = raw.get("combinations")
     if not isinstance(raw_combos, list) or not raw_combos:
         raise ConfigError(f"{label}.combinations must be a non-empty array")
@@ -644,13 +810,14 @@ def parse_declarative_semantic_rule(
             val = combo[field_name]
             if val is None:
                 raise ConfigError(f"{combo_label}.{field_name} must not be null")
-            check_json_value_bounds(val, f"{combo_label}.{field_name}")
-            if not type_matches(val, fields[field_name].type):
-                raise ConfigError(
-                    f"{combo_label}.{field_name} must match field type {fields[field_name].type!r}"
-                )
-            if direct_sensitive_value(val, f"{namespace}.{field_name}"):
-                raise ConfigError(f"{combo_label}.{field_name} must not embed direct secret values")
+            validate_descriptor_field_value(
+                val,
+                field_name=field_name,
+                field_type=fields[field_name].type,
+                is_secret_ref=fields[field_name].secret_reference,
+                namespace=namespace,
+                label=f"{combo_label}.{field_name}",
+            )
             parsed_combo[field_name] = val
         combinations.append(parsed_combo)
     return DeclarativeSemanticRule(
@@ -660,7 +827,7 @@ def parse_declarative_semantic_rule(
         id=rule_id,
         path=rule_path,
         when=when_map,
-        fields=tuple(combo_fields),
+        fields=combo_fields,
         combinations=tuple(combinations),
     )
 
@@ -668,8 +835,6 @@ def parse_declarative_semantic_rule(
 def schema_fragment_from_descriptor(
     document: dict[str, Any],
     source_label: str,
-    *,
-    allow_builtin_namespace: bool = False,
 ) -> SchemaFragment:
     if not isinstance(document, dict):
         raise ConfigError(f"{source_label}: schema fragment descriptor must be an object/table")
@@ -688,7 +853,7 @@ def schema_fragment_from_descriptor(
         )
     if namespace in RESERVED_FRAGMENT_NAMESPACES:
         raise ConfigError(f"{source_label}: namespace {namespace!r} is reserved")
-    if not allow_builtin_namespace and namespace in MCP_FRAGMENT_BUILDERS:
+    if namespace in MCP_FRAGMENT_BUILDERS:
         raise ConfigError(
             f"{source_label}: external schema fragment cannot redefine built-in namespace {namespace!r}"
         )
@@ -751,10 +916,10 @@ def schema_fragment_from_descriptor(
         if is_secret_ref and field_type != "object":
             raise ConfigError(f"{field_label}.secret_reference requires type = 'object'")
 
-        field_path = f"{namespace}.{field_name}"
+        secret_only = field_is_secret_reference_only(field_name, field_type, is_secret_ref)
         enum_values: list[JSONValue] | None = None
         if "enum" in raw_spec:
-            if is_secret_ref:
+            if secret_only:
                 raise ConfigError(f"{field_label}.enum is not allowed on secret_reference fields")
             raw_enum = raw_spec["enum"]
             if not isinstance(raw_enum, list) or not raw_enum:
@@ -765,37 +930,30 @@ def schema_fragment_from_descriptor(
             for index, item in enumerate(raw_enum):
                 if item is None:
                     raise ConfigError(f"{field_label}.enum[{index}] must not be null")
-                check_json_value_bounds(item, f"{field_label}.enum[{index}]")
-                if not type_matches(item, field_type):
-                    raise ConfigError(f"{field_label}.enum[{index}] must match field type {field_type!r}")
-                if direct_sensitive_value(item, field_path):
-                    raise ConfigError(f"{field_label}.enum[{index}] must not embed direct secret values")
+                validate_descriptor_field_value(
+                    item,
+                    field_name=field_name,
+                    field_type=field_type,
+                    is_secret_ref=is_secret_ref,
+                    namespace=namespace,
+                    label=f"{field_label}.enum[{index}]",
+                )
                 if any(json_value_equals(item, existing) for existing in enum_values):
                     raise ConfigError(f"{field_label}.enum contains duplicate value")
                 enum_values.append(item)
 
         default_value: JSONValue = raw_spec.get("default", None)
         if default_value is not None:
-            check_json_value_bounds(default_value, f"{field_label}.default")
-            if not type_matches(default_value, field_type):
-                raise ConfigError(f"{field_label}.default must match field type {field_type!r}")
+            validate_descriptor_field_value(
+                default_value,
+                field_name=field_name,
+                field_type=field_type,
+                is_secret_ref=is_secret_ref,
+                namespace=namespace,
+                label=f"{field_label}.default",
+            )
             if enum_values is not None and not any(json_value_equals(default_value, item) for item in enum_values):
                 raise ConfigError(f"{field_label}.default must be one of the declared enum values")
-            tentative_spec = FieldSpec(
-                type=field_type,
-                required=required,
-                default=None,
-                enum=enum_values,
-                deprecated=deprecated,
-                replacement=replacement,
-                description=field_description,
-                secret_reference=is_secret_ref,
-            )
-            if (
-                (is_secret_ref and authoring_secret_reference_violation(field_path, default_value, field_spec=tentative_spec))
-                or direct_sensitive_value(default_value, field_path)
-            ):
-                raise ConfigError(f"{field_label}.default must not embed direct secret values")
 
         parsed_fields[field_name] = FieldSpec(
             type=field_type,
@@ -918,6 +1076,9 @@ def evaluate_declarative_semantic_rules(
     diagnostics: list[Diagnostic] = []
 
     def is_present(field_name: str) -> bool:
+        field_spec = fragment.fields[field_name]
+        if field_is_secret_reference_only(field_name, field_spec.type, field_spec.secret_reference):
+            return field_name in present_secret_refs
         if field_name in present_secret_refs:
             return True
         return plain_values.get(field_name) is not None
@@ -2292,6 +2453,39 @@ def revision_plan(fragments: list[SchemaFragment], revise_sections: list[str] | 
     }
 
 
+@dataclass(frozen=True)
+class FieldSecretEvaluation:
+    reference: dict[str, Any] | None
+    direct_secret_keys: list[str]
+    direct_secret_value: bool
+    valid_secret_reference: bool
+
+
+def evaluate_field_secret_boundary(
+    path: str,
+    value: JSONValue,
+    field_spec: FieldSpec,
+    *,
+    unresolved_conflict: bool = False,
+) -> FieldSecretEvaluation:
+    reference = secret_reference(value)
+    direct_secret_keys = direct_value_keys_in_secret_reference(value)
+    strict_secret_reference_violation = (
+        (field_spec.type == "object" or field_spec.secret_reference)
+        and authoring_secret_reference_violation(path, value, field_spec=field_spec)
+    )
+    direct_secret_value = not unresolved_conflict and (
+        strict_secret_reference_violation
+        or (bool(direct_secret_keys) if secret_reference_candidate(value) else direct_sensitive_value(value, path))
+    )
+    return FieldSecretEvaluation(
+        reference=reference,
+        direct_secret_keys=direct_secret_keys,
+        direct_secret_value=direct_secret_value,
+        valid_secret_reference=reference is not None and not direct_secret_value,
+    )
+
+
 def effective_config_from_layers(
     layers: list[Layer],
     fragments: list[SchemaFragment],
@@ -2310,6 +2504,7 @@ def effective_config_from_layers(
         namespace_values: dict[str, Any] = {}
         plain_values: dict[str, JSONValue] = {}
         present_secret_refs: set[str] = set()
+        blocked_secret_fields: set[str] = set()
         for field_name, field_spec in fragment.fields.items():
             value = field_spec.default
             source_layer: Layer | None = None
@@ -2340,13 +2535,11 @@ def effective_config_from_layers(
                         )
                     )
                     if lock_blocks_candidate:
-                        blocked_candidate_secret = (
-                            (
-                                (field_spec.type == "object" or field_spec.secret_reference)
-                                and authoring_secret_reference_violation(path, candidate, field_spec=field_spec)
-                            )
-                            or direct_sensitive_value(candidate, path)
-                        )
+                        blocked_candidate_secret = evaluate_field_secret_boundary(
+                            path,
+                            candidate,
+                            field_spec,
+                        ).direct_secret_value
                         if blocked_candidate_secret:
                             diagnostics.append(secret_boundary_violation_diagnostic(path, layer))
                         diagnostics.append(
@@ -2371,13 +2564,11 @@ def effective_config_from_layers(
                 if layer.precedence in conflicted_precedences:
                     continue
                 if active_lock is not None and lock_blocks_layer(active_lock, layer, requested_behavior):
-                    blocked_candidate_secret = (
-                        (
-                            (field_spec.type == "object" or field_spec.secret_reference)
-                            and authoring_secret_reference_violation(path, candidate, field_spec=field_spec)
-                        )
-                        or direct_sensitive_value(candidate, path)
-                    )
+                    blocked_candidate_secret = evaluate_field_secret_boundary(
+                        path,
+                        candidate,
+                        field_spec,
+                    ).direct_secret_value
                     if blocked_candidate_secret:
                         diagnostics.append(secret_boundary_violation_diagnostic(path, layer))
                     diagnostics.append(
@@ -2409,17 +2600,17 @@ def effective_config_from_layers(
                 diagnostics.append(diagnostic("schema conflict", path, "missing required value", source_layer))
             if not unresolved_conflict:
                 diagnostics.extend(validate_field(value, field_spec, path, source_layer))
-            reference = secret_reference(value)
-            direct_secret_keys = direct_value_keys_in_secret_reference(value)
-            strict_secret_reference_violation = (
-                (field_spec.type == "object" or field_spec.secret_reference)
-                and authoring_secret_reference_violation(path, value, field_spec=field_spec)
+            secret_eval = evaluate_field_secret_boundary(
+                path,
+                value,
+                field_spec,
+                unresolved_conflict=unresolved_conflict,
             )
-            direct_secret_value = not unresolved_conflict and (
-                strict_secret_reference_violation
-                or (bool(direct_secret_keys) if secret_reference_candidate(value) else direct_sensitive_value(value, path))
-            )
+            reference = secret_eval.reference
+            direct_secret_keys = secret_eval.direct_secret_keys
+            direct_secret_value = secret_eval.direct_secret_value
             if direct_secret_value:
+                blocked_secret_fields.add(field_name)
                 diagnostics.append(
                     secret_boundary_violation_diagnostic(
                         path,
@@ -2427,25 +2618,28 @@ def effective_config_from_layers(
                         keys=direct_secret_keys,
                     )
                 )
-            if reference is not None and not direct_secret_value:
+            if secret_eval.valid_secret_reference:
                 present_secret_refs.add(field_name)
-            plain_values[field_name] = None if reference is not None else value
+            plain_values[field_name] = (
+                None
+                if (reference is not None or (field_spec.secret_reference and direct_secret_value))
+                else value
+            )
             wrapped_value = {
                 "value": value,
                 "source": source_layer.path if source_layer else "schema default",
                 "layer": source_layer.name if source_layer else "schema default",
             }
-            if reference is not None and not direct_secret_value:
+            if secret_eval.valid_secret_reference:
                 wrapped_value.pop("value", None)
                 wrapped_value["secret_reference"] = reference
             elif reference is not None and direct_secret_keys:
                 wrapped_value.pop("value", None)
-                if direct_secret_keys:
-                    reference = {
-                        key: item
-                        for key, item in reference.items()
-                        if key not in direct_secret_keys
-                    }
+                reference = {
+                    key: item
+                    for key, item in reference.items()
+                    if key not in direct_secret_keys
+                }
                 wrapped_value["secret_reference"] = reference
             elif direct_secret_value:
                 wrapped_value["value"] = REDACTED
@@ -2458,13 +2652,26 @@ def effective_config_from_layers(
             if fragment.namespace in versions and versions[fragment.namespace] < fragment.version:
                 diagnostics.append(diagnostic("stale schema", fragment.namespace, f"source version {versions[fragment.namespace]} is older than schema version {fragment.version}", layer))
                 migration_previews.extend(migration_previews_for_layer(layer, fragment))
+            elif fragment.namespace in versions and versions[fragment.namespace] > fragment.version:
+                diagnostics.append(
+                    diagnostic(
+                        "schema conflict",
+                        fragment.namespace,
+                        f"source version {versions[fragment.namespace]} is newer than schema version {fragment.version}",
+                        layer,
+                    )
+                )
         for validator in fragment.semantic_validators:
             diagnostics.extend(validator(plain_values, requested_behavior))
         if fragment.semantic_rules:
+            rule_values = {
+                key: (None if key in blocked_secret_fields else item)
+                for key, item in plain_values.items()
+            }
             diagnostics.extend(
                 evaluate_declarative_semantic_rules(
                     fragment,
-                    plain_values,
+                    rule_values,
                     requested_behavior,
                     present_secret_refs=present_secret_refs,
                 )
@@ -2950,12 +3157,13 @@ def authoring_secret_reference_violation(
     value: JSONValue,
     *,
     field_spec: FieldSpec | None = None,
+    declared_secret_reference: bool = False,
 ) -> bool:
     if value is None:
         return False
     parts = path.split(".")
     sensitive_parts = [part for part in parts[1:] if sensitive_key(part)]
-    declared_secret_ref = field_spec is not None and field_spec.secret_reference
+    declared_secret_ref = declared_secret_reference or (field_spec is not None and field_spec.secret_reference)
     if not sensitive_parts and not declared_secret_ref:
         return direct_sensitive_value(value, path)
     if len(parts) > 2:
@@ -3294,8 +3502,25 @@ def layer_validation_diagnostics(
                 if field_spec.required:
                     diagnostics.append(diagnostic("schema conflict", path, "missing required value", layer))
                     plain_values[field_name] = None
+                elif field_spec.default is not None:
+                    default_secret = evaluate_field_secret_boundary(path, field_spec.default, field_spec)
+                    if default_secret.direct_secret_value:
+                        diagnostics.append(
+                            secret_boundary_violation_diagnostic(
+                                path,
+                                layer,
+                                keys=default_secret.direct_secret_keys,
+                            )
+                        )
+                    if default_secret.valid_secret_reference:
+                        present_secret_refs.add(field_name)
+                    plain_values[field_name] = (
+                        None
+                        if (default_secret.reference is not None or default_secret.direct_secret_value)
+                        else field_spec.default
+                    )
                 else:
-                    plain_values[field_name] = field_spec.default
+                    plain_values[field_name] = None
                 continue
             value = section[field_name]
             if value is None and field_spec.required:
@@ -3303,20 +3528,16 @@ def layer_validation_diagnostics(
                 plain_values[field_name] = None
                 continue
             diagnostics.extend(validate_field(value, field_spec, path, layer))
-            reference = secret_reference(value)
-            direct_secret_keys = direct_value_keys_in_secret_reference(value)
-            strict_secret_reference_violation = (
-                (field_spec.type == "object" or field_spec.secret_reference)
-                and authoring_secret_reference_violation(path, value, field_spec=field_spec)
-            )
-            direct_secret_value = strict_secret_reference_violation or (
-                bool(direct_secret_keys) if secret_reference_candidate(value) else direct_sensitive_value(value, path)
-            )
-            if direct_secret_value:
-                diagnostics.append(secret_boundary_violation_diagnostic(path, layer, keys=direct_secret_keys))
-            if reference is not None and not direct_secret_value:
+            secret_eval = evaluate_field_secret_boundary(path, value, field_spec)
+            if secret_eval.direct_secret_value:
+                diagnostics.append(
+                    secret_boundary_violation_diagnostic(path, layer, keys=secret_eval.direct_secret_keys)
+                )
+            if secret_eval.valid_secret_reference:
                 present_secret_refs.add(field_name)
-            plain_values[field_name] = None if reference is not None or direct_secret_value else value
+            plain_values[field_name] = (
+                None if (secret_eval.reference is not None or secret_eval.direct_secret_value) else value
+            )
         for field_name, value in section.items():
             if field_name not in fragment.fields:
                 diagnostics.append(diagnostic("schema conflict", f"{fragment.namespace}.{field_name}", "unknown schema field", layer))
@@ -3363,12 +3584,15 @@ def validation_result_from_effective(
     )
     planned_source_diagnostic_kinds = sorted_present(item.kind for item in planned_source_diagnostics)
     blocking_codes = list(blocking_change_codes)
+    blocking_planned_source_diagnostics = [
+        item for item in planned_source_diagnostics if item.kind != "deprecated field"
+    ]
     passed = (
         projection_status == "projected"
         and not path_errors
         and not value_errors
         and not blocking_codes
-        and not planned_source_diagnostics
+        and not blocking_planned_source_diagnostics
         and effective.get("safety_status") == "usable"
     )
     return {
@@ -4980,21 +5204,21 @@ def mcp_validate_schema_value(
         any_of = schema.get("anyOf")
         if isinstance(any_of, list) and any_of:
             matched_branch = False
+            options: list[str] = []
             for branch in any_of:
-                if not isinstance(branch, dict):
-                    continue
+                if not isinstance(branch, dict) or set(branch) != {"required"}:
+                    raise ConfigError(f"unsupported anyOf branch schema for {tool_name}")
                 branch_required = branch.get("required")
-                if isinstance(branch_required, list) and all(
-                    key in value and value[key] is not None for key in branch_required
+                if (
+                    not isinstance(branch_required, list)
+                    or not branch_required
+                    or not all(isinstance(key, str) and key for key in branch_required)
                 ):
+                    raise ConfigError(f"unsupported anyOf branch schema for {tool_name}")
+                options.append(" and ".join(branch_required))
+                if all(key in value and value[key] is not None for key in branch_required):
                     matched_branch = True
-                    break
             if not matched_branch:
-                options = [
-                    " and ".join(branch["required"])
-                    for branch in any_of
-                    if isinstance(branch, dict) and isinstance(branch.get("required"), list)
-                ]
                 if options and path == "arguments":
                     raise ConfigError(f"at least one of {' or '.join(options)} is required for {tool_name}")
                 raise ConfigError(f"{path} did not satisfy any required input combination")

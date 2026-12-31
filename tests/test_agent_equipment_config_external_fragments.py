@@ -1147,6 +1147,512 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
                 ["issue_tracker_ops", "real_skills_unleashed", "rolecasting"],
             )
 
+    def test_rejects_deeply_nested_json_and_toml_without_recursion_error(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            deep_toml_array = root / "deep_array.toml"
+            deep_toml_array.write_text(f"x = {'[' * 1500}1{']' * 1500}\n", encoding="utf-8")
+            deep_toml_table = root / "deep_table.toml"
+            deep_toml_table.write_text(f"x = {'{a=' * 1500}1{'}' * 1500}\n", encoding="utf-8")
+            deep_json_array = root / "deep_array.json"
+            deep_json_array.write_text(f"{'[' * 100_000}1{']' * 100_000}", encoding="utf-8")
+            self.assertLessEqual(
+                deep_json_array.stat().st_size,
+                agent_equipment_config.MAX_SCHEMA_FRAGMENT_BYTES,
+            )
+
+            for label, bad_path in (
+                ("toml_array", deep_toml_array),
+                ("toml_inline_table", deep_toml_table),
+                ("json_array", deep_json_array),
+            ):
+                with self.subTest(case=label):
+                    with self.assertRaisesRegex(agent_equipment_config.ConfigError, "maximum nesting depth"):
+                        agent_equipment_config.load_schema_fragment(bad_path)
+
+                    code, _payload, err = self.run_cli_json(
+                        ["config", "resolve", "--schema-fragment", str(bad_path)]
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertIn("maximum nesting depth", err)
+
+                    mcp_res = agent_equipment_config.call_mcp_tool(
+                        "config.resolve",
+                        {"fragment_paths": [str(bad_path)]},
+                    )
+                    self.assertTrue(mcp_res["isError"])
+                    self.assertIn("maximum nesting depth", mcp_res["content"][0]["text"])
+
+            # Braces/brackets inside TOML comments and literal/multiline strings must not false-positive
+            brackets = "[" * 80
+            braces = "{" * 80
+            valid_toml_with_brackets = self.write_file(
+                root,
+                "valid_brackets.toml",
+                f"""
+                # comment with {brackets} and {braces}
+                schema_version = "agentworks.config.schema-fragment.v1"
+                namespace = "bracket_safe"
+                version = 1
+                description = \"\"\"multiline with {brackets} and {braces}\"\"\"
+
+                [fields.note]
+                type = "string"
+                description = 'literal with {braces} and {brackets}'
+                default = '''literal multi with {brackets}'''
+                """,
+            )
+            loaded = agent_equipment_config.load_schema_fragment(valid_toml_with_brackets)
+            self.assertEqual(loaded.namespace, "bracket_safe")
+
+    def test_secret_reference_isolation_in_plain_values_declarative_rules_and_defaults(self):
+        real_skills = agent_equipment_config.load_schema_fragment(REAL_SKILLS_FRAGMENT)
+        seen_in_effective: list[object] = []
+        seen_in_layer_diag: list[object] = []
+
+        def spy_effective(values: dict[str, object], requested_behavior: str) -> list[agent_equipment_config.Diagnostic]:
+            _ = requested_behavior
+            seen_in_effective.append(values.get("tracker_handle"))
+            return []
+
+        def spy_layer(values: dict[str, object], requested_behavior: str) -> list[agent_equipment_config.Diagnostic]:
+            _ = requested_behavior
+            seen_in_layer_diag.append(values.get("tracker_handle"))
+            return []
+
+        watched_eff = agent_equipment_config.SchemaFragment(
+            namespace=real_skills.namespace,
+            version=real_skills.version,
+            fields=real_skills.fields,
+            semantic_validators=(spy_effective,),
+            migrations=real_skills.migrations,
+            semantic_rules=real_skills.semantic_rules,
+        )
+        watched_layer = agent_equipment_config.SchemaFragment(
+            namespace=real_skills.namespace,
+            version=real_skills.version,
+            fields=real_skills.fields,
+            semantic_validators=(spy_layer,),
+            migrations=real_skills.migrations,
+            semantic_rules=real_skills.semantic_rules,
+        )
+
+        # (a) Raw string and raw dict in tracker_handle with autonomous mode must emit BOTH
+        # secret boundary violation AND semantic conflict in both effective_config and
+        # layer_validation_diagnostics, and pass None to Python semantic_validators.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            raw_string_layer = self.write_file(
+                root,
+                "raw_str.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+                trusted = true
+
+                [real_skills_unleashed]
+                tracker_preflight = "required"
+                workflow_mode = "autonomous"
+                tracker_handle = "raw-unwrapped-secret"
+                """,
+            )
+            raw_dict_layer = self.write_file(
+                root,
+                "raw_dict.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+                trusted = true
+
+                [real_skills_unleashed]
+                tracker_preflight = "required"
+                workflow_mode = "autonomous"
+                tracker_handle = { raw = "unwrapped-secret" }
+                """,
+            )
+
+            for label, path in (("raw_string", raw_string_layer), ("raw_dict", raw_dict_layer)):
+                with self.subTest(case=label):
+                    seen_in_effective.clear()
+                    seen_in_layer_diag.clear()
+                    eff = agent_equipment_config.effective_config([path], [watched_eff], requested_behavior="mutation")
+                    eff_kinds = {item["kind"] for item in eff["diagnostics"]}
+                    self.assertIn("secret boundary violation", eff_kinds)
+                    self.assertIn("semantic conflict", eff_kinds)
+                    self.assertEqual(seen_in_effective, [None])
+
+                    loaded_layer = agent_equipment_config.load_layers([path])[0]
+                    layer_diags = agent_equipment_config.layer_validation_diagnostics(
+                        loaded_layer,
+                        [watched_layer],
+                        requested_behavior="mutation",
+                    )
+                    layer_kinds = {item.kind for item in layer_diags}
+                    self.assertIn("secret boundary violation", layer_kinds)
+                    self.assertIn("semantic conflict", layer_kinds)
+                    self.assertEqual(seen_in_layer_diag, [None])
+
+        # (b) secret_reference=True field with a valid default ref: plain_values is None
+        # and declarative require_fields sees is_present == True in both paths.
+        default_seen_eff: list[object] = []
+        default_seen_layer: list[object] = []
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            default_ref_desc = self.write_json(
+                root,
+                "default_ref.json",
+                {
+                    "schema_version": agent_equipment_config.SCHEMA_FRAGMENT_SCHEMA_VERSION,
+                    "namespace": "default_ref_ns",
+                    "version": 1,
+                    "fields": {
+                        "mode": {"type": "string", "required": True, "enum": ["execute"]},
+                        "provider_handle": {
+                            "type": "object",
+                            "secret_reference": True,
+                            "default": {"kind": "env", "name": "DEFAULT_PROVIDER_HANDLE", "scope": "host"},
+                        },
+                    },
+                    "semantic_rules": [
+                        {
+                            "id": "need-handle",
+                            "kind": "require_when",
+                            "when": {"mode": "execute"},
+                            "require_fields": ["provider_handle"],
+                            "message": "provider_handle required",
+                        }
+                    ],
+                },
+            )
+            loaded_frag = agent_equipment_config.load_schema_fragment(default_ref_desc)
+            frag_eff = agent_equipment_config.SchemaFragment(
+                namespace=loaded_frag.namespace,
+                version=loaded_frag.version,
+                fields=loaded_frag.fields,
+                semantic_validators=(lambda vals, _b: (default_seen_eff.append(vals.get("provider_handle")) or []),),
+                semantic_rules=loaded_frag.semantic_rules,
+            )
+            frag_layer = agent_equipment_config.SchemaFragment(
+                namespace=loaded_frag.namespace,
+                version=loaded_frag.version,
+                fields=loaded_frag.fields,
+                semantic_validators=(lambda vals, _b: (default_seen_layer.append(vals.get("provider_handle")) or []),),
+                semantic_rules=loaded_frag.semantic_rules,
+            )
+            omitted_handle_layer = self.write_file(
+                root,
+                "omitted.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+                trusted = true
+
+                [default_ref_ns]
+                mode = "execute"
+                """,
+            )
+            eff = agent_equipment_config.effective_config(
+                [omitted_handle_layer],
+                [frag_eff],
+                requested_behavior="mutation",
+            )
+            self.assertEqual(eff["safety_status"], "usable")
+            self.assertEqual(default_seen_eff, [None])
+            self.assertEqual(
+                eff["effective"]["default_ref_ns"]["provider_handle"]["secret_reference"]["kind"],
+                "env",
+            )
+
+            loaded_layer = agent_equipment_config.load_layers([omitted_handle_layer])[0]
+            layer_diags = agent_equipment_config.layer_validation_diagnostics(
+                loaded_layer,
+                [frag_layer],
+                requested_behavior="mutation",
+            )
+            self.assertEqual(layer_diags, [])
+            self.assertEqual(default_seen_layer, [None])
+
+    def test_rejects_sensitive_object_fields_without_secret_reference_flag_across_descriptor_surfaces(self):
+        extra_key_payload = {"kind": "env", "name": "HANDLE", "extra": "leaked"}
+        valid_ref_payload = {"kind": "env", "name": "HANDLE"}
+        cases: list[tuple[str, dict[str, object], str]] = []
+        for field_name in ("api_token", "secret_bundle"):
+            cases.extend(
+                [
+                    (
+                        f"{field_name} default extra-key payload",
+                        self.minimal_descriptor(
+                            fields={field_name: {"type": "object", "default": extra_key_payload}}
+                        ),
+                        "must not embed direct secret values",
+                    ),
+                    (
+                        f"{field_name} enum forbidden on sensitive object",
+                        self.minimal_descriptor(
+                            fields={field_name: {"type": "object", "enum": [valid_ref_payload]}}
+                        ),
+                        "enum is not allowed on secret_reference fields",
+                    ),
+                    (
+                        f"{field_name} when value predicate forbidden",
+                        self.minimal_descriptor(
+                            fields={
+                                "mode": {"type": "string"},
+                                field_name: {"type": "object"},
+                            },
+                            semantic_rules=[
+                                {
+                                    "kind": "forbid_when",
+                                    "when": {field_name: {"equals": extra_key_payload}},
+                                    "message": "no secret value predicate",
+                                }
+                            ],
+                        ),
+                        "only support 'present' predicates",
+                    ),
+                    (
+                        f"{field_name} require_values value predicate forbidden",
+                        self.minimal_descriptor(
+                            fields={
+                                "mode": {"type": "string"},
+                                field_name: {"type": "object"},
+                            },
+                            semantic_rules=[
+                                {
+                                    "kind": "require_when",
+                                    "when": {"mode": "execute"},
+                                    "require_values": {field_name: {"equals": extra_key_payload}},
+                                    "message": "no secret require_values predicate",
+                                }
+                            ],
+                        ),
+                        "only support 'present' predicates",
+                    ),
+                    (
+                        f"{field_name} allowed_combinations forbidden",
+                        self.minimal_descriptor(
+                            fields={
+                                "mode": {"type": "string"},
+                                field_name: {"type": "object"},
+                            },
+                            semantic_rules=[
+                                {
+                                    "kind": "allowed_combinations",
+                                    "fields": ["mode", field_name],
+                                    "combinations": [{"mode": "execute", field_name: extra_key_payload}],
+                                    "message": "no secret combo",
+                                }
+                            ],
+                        ),
+                        "cannot reference secret_reference field",
+                    ),
+                ]
+            )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for idx, (label, descriptor, expected_regex) in enumerate(cases):
+                with self.subTest(case=label):
+                    path = self.write_json(root, f"sens_{idx}.json", descriptor)
+                    with self.assertRaisesRegex(agent_equipment_config.ConfigError, expected_regex):
+                        agent_equipment_config.load_schema_fragment(path)
+
+    def test_fragment_version_downgrade_fails_closed_across_resolve_validate_and_apply(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            frag_v1 = self.write_json(root, "rolecasting_v1.json", self.minimal_descriptor(namespace="ext_ver", version=1))
+            frag_v2 = self.write_json(root, "rolecasting_v2.json", self.minimal_descriptor(namespace="ext_ver", version=2))
+            layer = self.write_file(
+                root,
+                "v2-layer.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+                trusted = true
+
+                [agent_equipment_config.fragment_versions]
+                ext_ver = 2
+
+                [ext_ver]
+                mode = "dry-run"
+                """,
+            )
+            original_text = layer.read_text(encoding="utf-8")
+
+            # 1. effective_config reports conflicted with schema conflict
+            loaded_v1 = agent_equipment_config.load_schema_fragment(frag_v1)
+            eff = agent_equipment_config.effective_config([layer], [loaded_v1], requested_behavior="advisory")
+            self.assertEqual(eff["safety_status"], "conflicted")
+            self.assertIn(
+                "source version 2 is newer than schema version 1",
+                [item["detail"] for item in eff["diagnostics"]],
+            )
+
+            # 2. config validate fails with exit code 1 and conflicted status
+            val_code, val_payload, _val_err = self.run_cli_json(
+                [
+                    "config",
+                    "validate",
+                    "--layer",
+                    str(layer),
+                    "--schema-fragment",
+                    str(frag_v1),
+                ]
+            )
+            self.assertEqual(val_code, 1)
+            self.assertFalse(val_payload["passed"])
+            self.assertEqual(val_payload["safety_status"], "conflicted")
+
+            # 3. config patch (created with v2) -> config apply / config.apply with downgraded v1 fails closed
+            patch_code, patch_plan, err = self.run_cli_json(
+                [
+                    "config",
+                    "patch",
+                    "--layer",
+                    str(layer),
+                    "--source-target",
+                    str(layer),
+                    "--schema-fragment",
+                    str(frag_v2),
+                    "--set",
+                    "ext_ver.mode=execute",
+                    "--plan-authority",
+                    "operator",
+                ]
+            )
+            self.assertEqual(patch_code, 0, err)
+            self.assertEqual(patch_plan["refusal_codes"], [])
+            plan_file = self.write_json(root, "v2-patch-plan.json", patch_plan)
+
+            cli_apply_code, cli_apply_payload, _cli_err = self.run_cli_json(
+                [
+                    "config",
+                    "apply",
+                    "--plan",
+                    str(plan_file),
+                    "--schema-fragment",
+                    str(frag_v1),
+                    "--apply-authority",
+                    "operator",
+                ]
+            )
+            self.assertEqual(cli_apply_code, 1)
+            self.assertFalse(cli_apply_payload["applied"])
+            self.assertIn("safety_status_blocking", cli_apply_payload["refusal_codes"])
+            self.assertEqual(layer.read_text(encoding="utf-8"), original_text)
+
+            mcp_apply = agent_equipment_config.call_mcp_tool(
+                "config.apply",
+                {
+                    "plan": patch_plan,
+                    "apply_authority": "operator",
+                    "fragment_paths": [str(frag_v1)],
+                },
+            )
+            self.assertFalse(mcp_apply.get("isError", False))
+            self.assertFalse(mcp_apply["structuredContent"]["result"]["applied"])
+            self.assertIn("safety_status_blocking", mcp_apply["structuredContent"]["result"]["refusal_codes"])
+            self.assertEqual(layer.read_text(encoding="utf-8"), original_text)
+
+    def test_rejects_nul_byte_in_schema_fragment_path(self):
+        bad_path = Path("bad\x00path.json")
+        with self.assertRaisesRegex(agent_equipment_config.ConfigError, "NUL"):
+            agent_equipment_config.load_schema_fragment(bad_path)
+
+        code, _payload, err = self.run_cli_json(
+            ["config", "resolve", "--schema-fragment", "bad\x00path.json"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("NUL", err)
+
+        mcp_res = agent_equipment_config.call_mcp_tool(
+            "config.resolve",
+            {"fragment_paths": ["bad\x00path.json"]},
+        )
+        self.assertTrue(mcp_res["isError"])
+        self.assertIn("NUL", mcp_res["content"][0]["text"])
+
+    def test_config_patch_and_apply_succeed_when_layer_carries_deprecated_field(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            layer = self.write_file(
+                root,
+                "deprecated-rolecasting.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+                trusted = true
+
+                [agent_equipment_config.fragment_versions]
+                rolecasting = 2
+
+                [rolecasting]
+                writer_routing = "single-writer"
+                default_model_tier = "reasoning"
+                reasoning_effort = "medium"
+                legacy_writer_mode = "single-writer"
+                """,
+            )
+
+            patch_code, patch_plan, err = self.run_cli_json(
+                [
+                    "config",
+                    "patch",
+                    "--layer",
+                    str(layer),
+                    "--source-target",
+                    str(layer),
+                    "--schema-fragment",
+                    str(ROLECASTING_FRAGMENT),
+                    "--set",
+                    "rolecasting.reasoning_effort=high",
+                    "--plan-authority",
+                    "operator",
+                ]
+            )
+            self.assertEqual(patch_code, 0, err)
+            self.assertEqual(patch_plan["refusal_codes"], [])
+            self.assertTrue(patch_plan["validation_result"]["passed"])
+            self.assertIn("deprecated field", patch_plan["validation_result"]["planned_source_diagnostic_kinds"])
+
+            apply_code, apply_payload, apply_err = self.run_cli_json(
+                [
+                    "config",
+                    "apply",
+                    "--plan",
+                    "-",
+                    "--schema-fragment",
+                    str(ROLECASTING_FRAGMENT),
+                    "--apply-authority",
+                    "operator",
+                ],
+                stdin_text=json.dumps(patch_plan),
+            )
+            self.assertEqual(apply_code, 0, apply_err)
+            self.assertTrue(apply_payload["applied"])
+            updated = agent_equipment_config.load_toml(layer)
+            self.assertEqual(updated["rolecasting"]["reasoning_effort"], "high")
+            self.assertEqual(updated["rolecasting"]["legacy_writer_mode"], "single-writer")
+
+    def test_mcp_validate_schema_value_rejects_unsupported_any_of_branch(self):
+        schema = {
+            "type": "object",
+            "properties": {"a": {"type": "string"}},
+            "anyOf": [{"required": ["a"], "type": "object"}],
+        }
+        with self.assertRaisesRegex(agent_equipment_config.ConfigError, "unsupported anyOf branch schema"):
+            agent_equipment_config.mcp_validate_schema_value(
+                schema,
+                {"a": "ok"},
+                "arguments",
+                tool_name="custom.tool",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

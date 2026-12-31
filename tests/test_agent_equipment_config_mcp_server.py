@@ -319,7 +319,7 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
         self.assertEqual(response["error"]["code"], -32603)
         self.assertEqual(response["error"]["message"], "internal error while listing Config tools")
 
-    def test_server_resolves_and_applies_external_schema_fragment_over_stdio(self):
+    def test_server_lists_and_resolves_external_schema_fragment_over_stdio(self):
         fixture_dir = ROOT / "tests" / "fixtures" / "agent_equipment_config"
         fragment_path = fixture_dir / "rolecasting.fragment.json"
         repo_policy = fixture_dir / "rolecasting-repo-policy.toml"
@@ -357,3 +357,61 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
         self.assertEqual(payload["effective"]["rolecasting"]["writer_routing"]["value"], "single-writer")
         self.assertEqual(payload["effective"]["rolecasting"]["default_model_tier"]["value"], "deep")
         self.assertEqual(payload["effective"]["rolecasting"]["provider_api_key"]["secret_reference"]["name"], "<redacted>")
+
+    def test_server_applies_external_schema_fragment_plan_over_stdio(self):
+        fixture_dir = ROOT / "tests" / "fixtures" / "agent_equipment_config"
+        fragment_path = fixture_dir / "rolecasting.fragment.json"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            destination = Path(tmpdir) / "operator-local.toml"
+            responses, stderr, returncode = self.run_server(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.create_layer",
+                            "arguments": {
+                                "destination": str(destination),
+                                "layer_name": "user/operator local overrides",
+                                "source_category": "local-only operator config",
+                                "fragment_paths": [str(fragment_path)],
+                                "changes": [
+                                    {"path": "rolecasting.writer_routing", "value": "single-writer"},
+                                    {"path": "rolecasting.default_model_tier", "value": "reasoning"},
+                                    {"path": "rolecasting.reasoning_effort", "value": "medium"},
+                                ],
+                                "plan_authority": "operator",
+                            },
+                        },
+                    }
+                ]
+            )
+            self.assertEqual(returncode, 0, stderr)
+            self.assertEqual(stderr, "")
+            plan = responses[0]["result"]["structuredContent"]["result"]
+            self.assertEqual(plan["refusal_codes"], [])
+
+            apply_responses, apply_stderr, apply_code = self.run_server(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.apply",
+                            "arguments": {
+                                "plan": plan,
+                                "apply_authority": "operator",
+                                "fragment_paths": [str(fragment_path)],
+                            },
+                        },
+                    }
+                ]
+            )
+            self.assertEqual(apply_code, 0, apply_stderr)
+            self.assertEqual(apply_stderr, "")
+            apply_result = apply_responses[0]["result"]
+            self.assertNotIn("isError", apply_result)
+            self.assertTrue(apply_result["structuredContent"]["result"]["applied"])
+            self.assertTrue(destination.exists())
