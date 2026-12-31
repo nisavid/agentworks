@@ -40,6 +40,9 @@ or secret provider.
 ## Trust boundaries
 
 - Human-authored TOML to deterministic parser.
+- External declarative schema-fragment descriptor (`.json` or `.toml` regular
+  file) to closed-world schema validator and bounded rule evaluator (never
+  executing external code).
 - Equipment schema fragment to shared Config merge behavior.
 - Semantic validator diagnostics to mutation decision.
 - Effective-config evidence to consumer action decision.
@@ -119,6 +122,16 @@ or secret provider.
 - Direct secret values or secret-reference tables with embedded value payloads
   produce `secret_boundary_violation` diagnostics, redacted effective-config
   output, and an `unsafe` Config Safety Status.
+- Declarative external schema fragments (`agentworks.config.schema-fragment.v1`)
+  are loaded strictly as bounded data from explicit `.json` or `.toml` regular
+  files (never symlinks, directories, FIFOs, or executable code; no `importlib`,
+  `exec`, `eval`, or subprocess calls). The loader enforces closed-world keys,
+  size/count/depth bounds, reserved namespace `agent_equipment_config`
+  refusal, duplicate and built-in (`issue_tracker_ops`) namespace collision
+  refusal, direct-secret refusal inside descriptors, and `secret_reference`
+  field isolation in bounded declarative `semantic_rules`.
+- `config apply` and `config.apply` fail closed when a reviewed plan references
+  any external namespace lacking a valid caller-supplied fragment descriptor.
 
 ## Conflict diagnostics
 

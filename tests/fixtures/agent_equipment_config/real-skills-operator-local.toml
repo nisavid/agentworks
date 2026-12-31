@@ -1,0 +1,19 @@
+[agent_equipment_config.layer]
+name = "user/operator local overrides"
+category = "local-only operator config"
+trusted = true
+
+[agent_equipment_config.fragment_versions]
+real_skills_unleashed = 2
+
+[real_skills_unleashed]
+workflow_mode = "interactive"
+batch_limit = 5
+risk_threshold = 0.25
+triage_tags = ["triage", "preflight"]
+
+[real_skills_unleashed.tracker_handle]
+kind = "env"
+name = "TRACKER_PREFLIGHT_SECRET_HANDLE"
+scope = "repository"
+required_for = "mutation"

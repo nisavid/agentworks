@@ -318,3 +318,42 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
         self.assertEqual(response["id"], 1)
         self.assertEqual(response["error"]["code"], -32603)
         self.assertEqual(response["error"]["message"], "internal error while listing Config tools")
+
+    def test_server_resolves_and_applies_external_schema_fragment_over_stdio(self):
+        fixture_dir = ROOT / "tests" / "fixtures" / "agent_equipment_config"
+        fragment_path = fixture_dir / "rolecasting.fragment.json"
+        repo_policy = fixture_dir / "rolecasting-repo-policy.toml"
+        operator_local = fixture_dir / "rolecasting-operator-local.toml"
+
+        responses, stderr, returncode = self.run_server(
+            [
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "config.resolve",
+                        "arguments": {
+                            "layer_paths": [str(repo_policy), str(operator_local)],
+                            "fragment_paths": [str(fragment_path)],
+                            "requested_behavior": "mutation",
+                        },
+                    },
+                },
+            ]
+        )
+
+        self.assertEqual(returncode, 0, stderr)
+        self.assertEqual(stderr, "")
+        tools = {tool["name"]: tool for tool in responses[0]["result"]["tools"]}
+        self.assertIn("fragment_paths", tools["config.resolve"]["inputSchema"]["properties"])
+        self.assertIn("fragment_paths", tools["config.apply"]["inputSchema"]["properties"])
+
+        resolve_result = responses[1]["result"]
+        self.assertNotIn("isError", resolve_result)
+        payload = resolve_result["structuredContent"]["result"]
+        self.assertEqual(payload["safety_status"], "usable")
+        self.assertEqual(payload["effective"]["rolecasting"]["writer_routing"]["value"], "single-writer")
+        self.assertEqual(payload["effective"]["rolecasting"]["default_model_tier"]["value"], "deep")
+        self.assertEqual(payload["effective"]["rolecasting"]["provider_api_key"]["secret_reference"]["name"], "<redacted>")

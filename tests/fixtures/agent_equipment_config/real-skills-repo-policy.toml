@@ -1,0 +1,16 @@
+[agent_equipment_config.layer]
+name = "repository policy"
+category = "committed durable config"
+trusted = true
+
+[agent_equipment_config.fragment_versions]
+real_skills_unleashed = 2
+
+[agent_equipment_config.policy.real_skills_unleashed.tracker_preflight]
+non_overridable = true
+required_for = "mutation"
+
+[real_skills_unleashed]
+tracker_preflight = "required"
+workflow_mode = "dry-run"
+preferred_tracker = "github"

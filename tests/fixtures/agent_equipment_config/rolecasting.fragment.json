@@ -1,0 +1,109 @@
+{
+  "schema_version": "agentworks.config.schema-fragment.v1",
+  "namespace": "rolecasting",
+  "version": 2,
+  "description": "Writer-routing, model-preference, and fail-closed delegation controls for Provingkit Rolecasting consumers.",
+  "fields": {
+    "writer_routing": {
+      "type": "string",
+      "required": true,
+      "enum": ["fail-closed", "single-writer", "delegated"],
+      "description": "How write-capable work is routed when selecting a worker or delegation target."
+    },
+    "default_model_tier": {
+      "type": "string",
+      "required": true,
+      "enum": ["standard", "reasoning", "deep"],
+      "description": "Default model tier preference for rolecasting decisions."
+    },
+    "reasoning_effort": {
+      "type": "string",
+      "required": false,
+      "default": "medium",
+      "enum": ["low", "medium", "high"],
+      "description": "Reasoning effort bound to the selected model tier."
+    },
+    "delegate_writer_model": {
+      "type": "string",
+      "required": false,
+      "description": "Explicit delegated writer model required when writer_routing is delegated."
+    },
+    "allow_implicit_fallback": {
+      "type": "boolean",
+      "required": false,
+      "default": false,
+      "description": "Whether advisory flows may fall back when preferred routing is unavailable."
+    },
+    "require_explicit_handoff": {
+      "type": "boolean",
+      "required": false,
+      "default": false,
+      "description": "Require an explicit written handoff before routing crosses a boundary."
+    },
+    "provider_api_key": {
+      "type": "object",
+      "required": false,
+      "secret_reference": true,
+      "description": "Provider-owned secret reference for remote model routing."
+    },
+    "legacy_writer_mode": {
+      "type": "string",
+      "required": false,
+      "deprecated": true,
+      "replacement": "writer_routing",
+      "description": "Deprecated v1 field replaced by writer_routing."
+    }
+  },
+  "migrations": [
+    {
+      "from_version": 1,
+      "field_renames": {
+        "legacy_writer_mode": "writer_routing"
+      },
+      "note": "Rename legacy_writer_mode to writer_routing and update Rolecasting fragment version."
+    }
+  ],
+  "semantic_rules": [
+    {
+      "id": "delegated-requires-writer-model",
+      "kind": "require_when",
+      "when": {
+        "writer_routing": "delegated"
+      },
+      "require_fields": ["delegate_writer_model"],
+      "path": "delegate_writer_model",
+      "message": "delegated writer_routing requires delegate_writer_model"
+    },
+    {
+      "id": "tier-effort-combinations",
+      "kind": "allowed_combinations",
+      "fields": ["default_model_tier", "reasoning_effort"],
+      "combinations": [
+        {"default_model_tier": "standard", "reasoning_effort": "low"},
+        {"default_model_tier": "standard", "reasoning_effort": "medium"},
+        {"default_model_tier": "reasoning", "reasoning_effort": "medium"},
+        {"default_model_tier": "reasoning", "reasoning_effort": "high"},
+        {"default_model_tier": "deep", "reasoning_effort": "high"}
+      ],
+      "path": "reasoning_effort",
+      "message": "reasoning_effort is incompatible with default_model_tier"
+    },
+    {
+      "id": "fallback-versus-explicit-handoff",
+      "kind": "mutually_exclusive",
+      "fields": ["allow_implicit_fallback", "require_explicit_handoff"],
+      "path": "allow_implicit_fallback",
+      "message": "allow_implicit_fallback and require_explicit_handoff cannot both be enabled"
+    },
+    {
+      "id": "mutation-forbids-implicit-fallback",
+      "kind": "forbid_when",
+      "requested_behaviors": ["mutation"],
+      "when": {
+        "allow_implicit_fallback": true
+      },
+      "path": "allow_implicit_fallback",
+      "message": "mutation-capable routing forbids allow_implicit_fallback"
+    }
+  ]
+}

@@ -116,9 +116,24 @@ Layer `category` must be one of the source categories below. `trusted = false`
 keeps the source visible for diagnostics without letting it authorize mutation.
 
 Schema fragments are caller-registered. Python callers pass `SchemaFragment`
-objects to the runtime functions. CLI callers use explicit fragment flags. The
-current CLI exposes the bundled `--issue-tracker-ops` fragment; arbitrary CLI
-schema-fragment registration belongs to a later integration surface.
+objects (or load declarative descriptors through `load_schema_fragment` /
+`load_schema_fragments`) to the runtime functions. CLI callers register
+built-in fragments (`--issue-tracker-ops`) and/or repeatable explicit
+declarative descriptor paths (`--schema-fragment <path>`). MCP callers pass
+built-in `fragments` and/or explicit `fragment_paths`.
+
+Declarative external schema fragments use schema version
+`agentworks.config.schema-fragment.v1` in pure JSON (`.json`) or TOML (`.toml`)
+regular files. Descriptors declare `namespace`, positive integer `version`,
+typed `fields` (`string`, `integer`, `number`, `boolean`, `object`, `array`,
+with `required`, `default`, `enum`, `deprecated`, `replacement`, `description`,
+and `secret_reference` metadata), optional `migrations`, and optional bounded
+declarative `semantic_rules` (`require_when`, `allowed_combinations`,
+`mutually_exclusive`, and `forbid_when`). The loader enforces closed-world key
+validation, rejects symlinks, non-regular files, oversized descriptors,
+reserved namespace `agent_equipment_config`, duplicate namespaces (including
+redefinition of built-in `issue_tracker_ops`), and direct secret values, and
+never executes external code.
 
 ### Consumption contract
 

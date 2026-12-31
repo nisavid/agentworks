@@ -28,9 +28,11 @@ required CLI/MCP operation-surface parity.
 
 - `python3.14 -m unittest tests.test_validate_agentworks_integrity.SpecValidationTests`
 - `python3.14 -m unittest tests.test_agent_equipment_config`
+- `python3.14 -m unittest tests.test_agent_equipment_config_external_fragments`
 - `python3.14 -m unittest tests.test_agent_equipment_config_mcp_server`
 - `python3.14 -m unittest tests.test_validate_agentworks_integrity`
 - `python3.14 -m unittest`
+- `python3.14 tools/build_agent_equipment_config_plugin.py --check`
 - `python3.14 tools/validate_agentworks_integrity.py`
 - `python3.14 tools/validate_agentworks_integrity.py --final-closeout`
 - `git diff --check`
@@ -92,6 +94,14 @@ Runtime coverage tracks these current and follow-on cases:
   caller responsibility, input surfaces, provenance requirements, and secret
   resolution boundaries;
 - multi-equipment composition;
+- declarative external schema-fragment loading (`agentworks.config.schema-fragment.v1`
+  in JSON and TOML), closed-world descriptor validation, symlink/non-regular-file,
+  oversized, reserved-namespace, duplicate-namespace, built-in-collision, and
+  direct-secret refusals, bounded declarative `semantic_rules`, external
+  fragment migrations, CLI `--schema-fragment` and MCP `fragment_paths` parity,
+  fail-closed `config apply` / `config.apply` fragment resolution, and
+  multi-layer consumer-contract fixtures (`rolecasting` and
+  `real_skills_unleashed`, including clean absent-Config fallback);
 - secret reference resolution status without secret disclosure;
 - blocked direct secret values and secret-reference tables with embedded value
   payloads;
@@ -119,9 +129,12 @@ Before #23 closes, validation must cover the PRD's MVP operation map:
 Implemented by the v0 engine slice:
 
 - TOML layer loading;
-- schema fragment validation;
+- schema fragment validation, including declarative external
+  `agentworks.config.schema-fragment.v1` JSON and TOML descriptors with bounded
+  declarative `semantic_rules`, migrations, and zero-code-execution loading;
 - fluent CLI operations for resolve, validate, diff, onboarding, migration
-  preview, and migration apply;
+  preview, and migration apply with repeatable `--schema-fragment <path>` and
+  backward-compatible `--issue-tracker-ops`;
 - fluent CLI authoring operations for `config propose`, `config patch`, and
   `create-layer` read-only proposal and plan-generation output;
 - effective-config output;

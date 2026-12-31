@@ -1,0 +1,17 @@
+[agent_equipment_config.layer]
+name = "user/operator local overrides"
+category = "local-only operator config"
+trusted = true
+
+[agent_equipment_config.fragment_versions]
+rolecasting = 2
+
+[rolecasting]
+default_model_tier = "deep"
+reasoning_effort = "high"
+
+[rolecasting.provider_api_key]
+kind = "env"
+name = "ROLECASTING_PROVIDER_KEY_HANDLE"
+scope = "host"
+required_for = "mutation"

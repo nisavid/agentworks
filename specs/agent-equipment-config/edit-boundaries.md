@@ -130,12 +130,16 @@ sections to revisit and marks unselected sections for preservation. It does not
 write source config.
 
 `config propose`, `config patch`, `create-layer`, and `config apply` implement
-the CLI/runtime Config Authoring Surfaces bucket for reviewed plan artifacts.
+the CLI/runtime Config Authoring Surfaces bucket for reviewed plan artifacts
+across both built-in fragments (`--issue-tracker-ops`) and declarative external
+schema fragments (`--schema-fragment <path>` / MCP `fragment_paths`).
 They emit target-agnostic proposals, selected-source `patch-layer` artifacts,
 or new-source `create-layer` artifacts with precondition fingerprints,
 virtual post-change effective Config validation, authority evidence, refusal
 codes, durability classification, and rollback stance. `config apply` consumes
-reviewed plan artifacts from a file or stdin, rechecks source preconditions,
+reviewed plan artifacts from a file or stdin, resolves built-in and
+caller-supplied external fragment descriptors (failing closed if any namespace
+in the plan lacks a valid registered fragment), rechecks source preconditions,
 authority, source eligibility, trust, ownership, schema, semantic safety, and
 secret boundaries, then writes eligible local TOML sources atomically with
 all-or-nothing mutation audit evidence.

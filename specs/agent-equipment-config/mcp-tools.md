@@ -86,11 +86,19 @@ Read operations that load Config accept:
 - `layer_paths`: explicit authored TOML layer paths;
 - `plain_handoff_paths`: explicit plain handoff TOML paths promoted as session
   overrides;
-- `fragments`: schema fragments to register before validation;
+- `fragments`: built-in schema fragment names to register before validation
+  (currently `issue_tracker_ops`);
+- `fragment_paths`: explicit declarative schema fragment descriptor file paths
+  (`.json` or `.toml`, schema `agentworks.config.schema-fragment.v1`) to
+  register before validation without executing external code;
 - `requested_behavior`: `advisory` or `mutation`.
 
-The current fragment registry exposes `issue_tracker_ops`. Arbitrary fragment
-registration belongs to a later integration surface.
+Fragment-consuming read, onboarding, migration, proposal, and plan-generation
+tools require at least one of `fragments` or `fragment_paths` (`anyOf`).
+`config.apply` accepts optional `fragment_paths` alongside its required `plan`
+and `apply_authority` inputs so plans touching external namespaces resolve and
+validate their caller-supplied fragment descriptors and fail closed when any
+plan namespace lacks a valid registered fragment.
 
 `config.diff` accepts typed `before` and `after` JSON objects rather than file
 paths. The CLI fallback remains `config diff --before <file> --after <file>`
@@ -228,11 +236,13 @@ secret values, secret-reference objects with embedded value payloads, and
 nested provider-metadata edits refuse through stable refusal codes instead of
 being normalized into a write.
 
-Authoring inputs that load Config accept explicit `layer_paths` and
-`fragments`. The current fragment registry exposes `issue_tracker_ops`; later
-registries may add fragment names without changing the authoring control
-contract. Plain handoffs remain session overrides and are not eligible write
-targets.
+Authoring inputs that load Config accept explicit `layer_paths` alongside
+built-in `fragments` and/or declarative external `fragment_paths`
+(`agentworks.config.schema-fragment.v1` JSON or TOML regular files). Built-in
+fragment names currently expose `issue_tracker_ops`; external `fragment_paths`
+register additional namespaces under closed-world validation without executing
+code or allowing built-in or reserved namespace collisions. Plain handoffs
+remain session overrides and are not eligible write targets.
 
 ### Shared authoring output shapes
 
@@ -316,11 +326,21 @@ Input schema:
 ```json
 {
   "type": "object",
-  "required": ["fragments", "changes"],
+  "required": ["changes"],
+  "anyOf": [
+    {"required": ["fragments"]},
+    {"required": ["fragment_paths"]}
+  ],
   "properties": {
     "fragments": {
       "type": "array",
       "items": {"type": "string"},
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "fragment_paths": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
       "minItems": 1,
       "uniqueItems": true
     },
@@ -392,10 +412,20 @@ Input schema:
 ```json
 {
   "type": "object",
-  "required": ["layer_paths", "fragments", "source_target", "changes"],
+  "required": ["layer_paths", "source_target", "changes"],
+  "anyOf": [
+    {"required": ["fragments"]},
+    {"required": ["fragment_paths"]}
+  ],
   "properties": {
     "layer_paths": {"type": "array", "items": {"type": "string"}, "minItems": 1},
-    "fragments": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    "fragments": {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true},
+    "fragment_paths": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "minItems": 1,
+      "uniqueItems": true
+    },
     "source_target": {"type": "string"},
     "changes": {
       "type": "array",
@@ -453,12 +483,22 @@ Input schema:
 ```json
 {
   "type": "object",
-  "required": ["destination", "layer_name", "source_category", "fragments", "changes"],
+  "required": ["destination", "layer_name", "source_category", "changes"],
+  "anyOf": [
+    {"required": ["fragments"]},
+    {"required": ["fragment_paths"]}
+  ],
   "properties": {
     "destination": {"type": "string"},
     "layer_name": {"type": "string"},
     "source_category": {"enum": ["committed durable config", "local-only operator config"]},
-    "fragments": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    "fragments": {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true},
+    "fragment_paths": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "minItems": 1,
+      "uniqueItems": true
+    },
     "changes": {
       "type": "array",
       "items": {"$ref": "#/$defs/authoringChange"},
@@ -524,7 +564,13 @@ Input schema:
       "$ref": "#/$defs/authoringPlanArtifact",
       "description": "A reviewed agentworks.config.authoring-plan.v1 artifact."
     },
-    "apply_authority": {"enum": ["operator"]}
+    "apply_authority": {"enum": ["operator"]},
+    "fragment_paths": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true,
+      "description": "Optional explicit declarative schema fragment descriptor paths required when the plan touches external namespaces."
+    }
   },
   "additionalProperties": false
 }
