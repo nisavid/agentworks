@@ -2218,12 +2218,12 @@ class AgentEquipmentConfigLauncherTests(unittest.TestCase):
             shutil.copytree(repo_root / PLUGIN_ROOT, installed)
             consumer = base / "consumer"
             consumer.mkdir()
-            python_cmd = shutil.which("python3.14") or sys.executable
             message = json.dumps(
                 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}
             ) + "\n"
             result = subprocess.run(
-                [python_cmd, "-I", "-S", str(installed / "mcp/agent_equipment_config_launcher.py")],
+                ["python3.14", "-I", "-S", str(installed / "mcp/agent_equipment_config_launcher.py")],
+                executable=sys.executable,
                 cwd=consumer,
                 env={},
                 input=message,
@@ -2231,10 +2231,15 @@ class AgentEquipmentConfigLauncherTests(unittest.TestCase):
                 capture_output=True,
                 timeout=10,
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stderr, "")
-            response = json.loads(result.stdout.strip())
-            self.assertEqual(response["result"]["serverInfo"]["version"], "0.2.0")
+            if Path("/proc/self/exe").exists():
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                response = json.loads(result.stdout.strip())
+                self.assertEqual(response["result"]["serverInfo"]["version"], "0.2.0")
+            else:
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("Python interpreter", result.stderr)
 
 
 class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
