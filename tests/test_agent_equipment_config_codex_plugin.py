@@ -286,14 +286,18 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
 
     def test_validator_rejects_launcher_isolation_removal_and_checkout_execution(self):
         for before, after in [
-            ('"-I", "-S", ', ''),
+            ('                "-I",\n                "-S",\n                "-B",\n', ''),
+            ('                "-B",\n', ''),
             ('bundled_server_path()', 'root / REPO_SERVER'),
         ]:
-            with self.subTest(after=after), tempfile.TemporaryDirectory() as tmpdir:
+            with self.subTest(before=before, after=after), tempfile.TemporaryDirectory() as tmpdir:
                 root = Path(tmpdir)
                 self.write_valid_plugin_fixture(root)
                 launcher = root / LAUNCHER_PATH
-                launcher.write_text(launcher.read_text(encoding="utf-8").replace(before, after), encoding="utf-8")
+                original = launcher.read_text(encoding="utf-8")
+                mutated = original.replace(before, after)
+                self.assertNotEqual(mutated, original)
+                launcher.write_text(mutated, encoding="utf-8")
                 results = validator.validate_agent_equipment_config_codex_plugin(root)
                 self.assertTrue(any(not result.ok and result.name.endswith("launcher:content") for result in results))
 
@@ -326,20 +330,64 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
                     self.assertIn(relative, result.stdout)
                 self.assertTrue(extra.exists())
 
-    def test_snapshot_checks_allow_normal_runtime_bytecode_directories(self):
+    def test_snapshot_checks_and_launcher_reject_runtime_bytecode_directories_and_pyc_files(self):
+        repo = Path(__file__).resolve().parents[1]
+        for relative, kind in [
+            ("mcp/runtime/__pycache__", "dir"),
+            ("mcp/runtime/tools/__pycache__", "dir"),
+            ("mcp/runtime/cached.pyc", "file"),
+            ("mcp/runtime/tools/agent_equipment_config.cpython-314.pyc", "file"),
+        ]:
+            with self.subTest(relative=relative, kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.write_valid_plugin_fixture(root)
+                target = root / PLUGIN_ROOT / relative
+                if kind == "dir":
+                    target.mkdir()
+                    (target / "cached.cpython-314.pyc").write_bytes(b"cache")
+                else:
+                    target.write_bytes(b"cache")
+                script = root / "tools/build_agent_equipment_config_plugin.py"
+                shutil.copyfile(repo / "tools/build_agent_equipment_config_plugin.py", script)
+                val_results = validator.validate_agent_equipment_config_codex_plugin(root)
+                self.assertTrue(
+                    any(not r.ok and r.name.endswith("runtime:unexpected") for r in val_results),
+                    val_results,
+                )
+                for args in [[], ["--check"]]:
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-S", str(script), *args],
+                        text=True,
+                        capture_output=True,
+                        timeout=10,
+                    )
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                launcher_res = subprocess.run(
+                    [sys.executable, "-I", "-S", str(root / LAUNCHER_PATH)],
+                    cwd=root,
+                    env={},
+                    input="",
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(launcher_res.returncode, 2, launcher_res.stderr)
+                self.assertEqual(launcher_res.stdout, "")
+
+    def test_final_closeout_rejects_bytecode_under_plugin_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.write_valid_plugin_fixture(root)
-            for directory in [root / PLUGIN_ROOT / "mcp/runtime", root / PLUGIN_ROOT / "mcp/runtime/tools"]:
-                cache = directory / "__pycache__"
-                cache.mkdir()
-                (cache / "cached.cpython-314.pyc").write_bytes(b"cache")
-            script = root / "tools/build_agent_equipment_config_plugin.py"
-            shutil.copyfile(Path(__file__).resolve().parents[1] / "tools/build_agent_equipment_config_plugin.py", script)
-            self.assertTrue(all(r.ok for r in validator.validate_agent_equipment_config_codex_plugin(root)))
-            result = subprocess.run([sys.executable, "-I", "-S", str(script), "--check"],
-                                    text=True, capture_output=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            cache_dir = root / PLUGIN_ROOT / "hooks/__pycache__"
+            cache_dir.mkdir()
+            (cache_dir / "config_write_guard.cpython-314.pyc").write_bytes(b"cache")
+
+            results = validator.validate_agent_equipment_config_codex_plugin(root)
+
+        self.assertTrue(
+            any(not r.ok and r.name == "agent_equipment_config_codex_plugin:pycache" for r in results),
+            results,
+        )
 
     def test_validator_rejects_stale_manifest_metadata_shape(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -619,34 +667,48 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             self.assertEqual(launcher.stdout, "")
             self.assertEqual(launcher.stderr, "")
 
-            hooks = json.loads((plugin_root / "hooks/hooks.json").read_text(encoding="utf-8"))
-            command = hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-            args = shlex.split(command.replace("${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}", str(plugin_root)))
-            self.assertEqual(args[0], "python3.14")
-            payload = {
-                "hook_event_name": "PreToolUse",
-                "tool_name": "mcp__agent_equipment_config__config.apply",
-                "tool_input": {},
-            }
-            for authority in (None, "operator"):
-                with self.subTest(authority=authority):
-                    payload["tool_input"] = {} if authority is None else {"apply_authority": authority}
-                    guard = subprocess.run(
-                        [sys.executable, *args[1:]],
-                        input=json.dumps(payload),
-                        cwd=plugin_root,
-                        env={},
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                    )
-                    self.assertEqual(guard.returncode, 0, guard.stderr)
-                    self.assertEqual(guard.stderr, "")
-                    if authority is None:
-                        decision = json.loads(guard.stdout)["hookSpecificOutput"]["permissionDecision"]
-                        self.assertEqual(decision, "deny")
-                    else:
-                        self.assertEqual(guard.stdout, "")
+            for hooks_rel, placeholder in (
+                ("hooks/hooks.json", "${CLAUDE_PLUGIN_ROOT}"),
+                (".codex-plugin/hooks.json", "${PLUGIN_ROOT}"),
+            ):
+                hooks = json.loads((plugin_root / hooks_rel).read_text(encoding="utf-8"))
+                command = hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+                self.assertIn(placeholder, command)
+                args = shlex.split(command.replace(placeholder, str(plugin_root)))
+                self.assertEqual(args[0], "python3.14")
+                payload = {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {},
+                }
+                for authority in (None, "operator"):
+                    with self.subTest(hooks_rel=hooks_rel, authority=authority):
+                        payload["tool_input"] = (
+                            {}
+                            if authority is None
+                            else {
+                                "apply_authority": authority,
+                                "plan": {"plan_kind": "patch-layer", "source_target": "config/agent-equipment.toml"},
+                            }
+                        )
+                        guard = subprocess.run(
+                            [sys.executable, *args[1:]],
+                            input=json.dumps(payload),
+                            cwd=plugin_root,
+                            env={},
+                            capture_output=True,
+                            text=True,
+                            timeout=5,
+                        )
+                        self.assertEqual(guard.returncode, 0, guard.stderr)
+                        self.assertEqual(guard.stderr, "")
+                        hook_output = json.loads(guard.stdout)["hookSpecificOutput"]
+                        if authority is None:
+                            self.assertEqual(hook_output["permissionDecision"], "deny")
+                        else:
+                            self.assertEqual(hook_output["permissionDecision"], "ask")
+                            self.assertIn("config.apply", hook_output["permissionDecisionReason"])
+                            self.assertIn("config/agent-equipment.toml", hook_output["permissionDecisionReason"])
 
     def test_validator_rejects_unreviewed_runtime_files_and_packages(self):
         for relative in ("mcp/json.py", "hooks/json.py", "mcp/json/__init__.py"):
@@ -716,8 +778,8 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             guard_text = guard_path.read_text(encoding="utf-8")
             guard_path.write_text(
                 guard_text.replace(
-                    "    decision = evaluate(payload)\n",
-                    "    while True:\n        print(\"x\")\n    decision = evaluate(payload)\n",
+                    "        decision = evaluate(payload)\n",
+                    "        while True:\n            print(\"x\")\n        decision = evaluate(payload)\n",
                 ),
                 encoding="utf-8",
             )
@@ -903,10 +965,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             launcher_path = root / LAUNCHER_PATH
             launcher_text = launcher_path.read_text(encoding="utf-8")
             launcher_path.write_text(
-                launcher_text.replace(
-                    '[python_executable, "-I", "-S", str(server), *_argv]',
-                    '[python_executable, "-I", "-S", str(server)]',
-                ),
+                launcher_text.replace("                *_argv,\n", ""),
                 encoding="utf-8",
             )
 
@@ -1153,8 +1212,8 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             launcher_text = launcher_path.read_text(encoding="utf-8")
             launcher_path.write_text(
                 launcher_text.replace(
-                    "        return 2\n\n    if root is not None:\n",
-                    "        return 2\n        return 0\n\n    if root is not None:\n",
+                    "        return 2\n\n    plugin_root = Path(__file__).resolve().parent.parent\n",
+                    "        return 2\n        return 0\n\n    plugin_root = Path(__file__).resolve().parent.parent\n",
                     1,
                 ),
                 encoding="utf-8",
@@ -1597,6 +1656,34 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
         self.assertIn("agent_equipment_config_codex_plugin:claude_marketplace:plugin:unexpected", names)
         self.assertIn("agent_equipment_config_codex_plugin:claude_marketplace:source", names)
 
+    def test_validator_enforces_per_harness_hook_files_and_rejects_cross_root_vars(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self.write_valid_plugin_fixture(root)
+
+            claude_hooks = json.loads((root / PLUGIN_ROOT / "hooks/hooks.json").read_text(encoding="utf-8"))
+            claude_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = (
+                'python3.14 -I -S "${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/config_write_guard.py"'
+            )
+            self.write_json(root, PLUGIN_ROOT / "hooks/hooks.json", claude_hooks)
+
+            codex_hooks = json.loads((root / PLUGIN_ROOT / ".codex-plugin/hooks.json").read_text(encoding="utf-8"))
+            codex_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = (
+                'python3.14 -I -S "${CLAUDE_PLUGIN_ROOT}/hooks/config_write_guard.py"'
+            )
+            self.write_json(root, PLUGIN_ROOT / ".codex-plugin/hooks.json", codex_hooks)
+
+            codex_manifest = json.loads((root / PLUGIN_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+            codex_manifest["hooks"] = "./hooks/hooks.json"
+            self.write_json(root, PLUGIN_ROOT / ".codex-plugin/plugin.json", codex_manifest)
+
+            results = validator.validate_agent_equipment_config_codex_plugin(root)
+
+        names = {r.name for r in results if not r.ok}
+        self.assertIn("agent_equipment_config_codex_plugin:hooks:PreToolUse:command", names)
+        self.assertIn("agent_equipment_config_codex_plugin:codex_hooks:PreToolUse:command", names)
+        self.assertIn("agent_equipment_config_codex_plugin:manifest:hooks", names)
+
     def test_live_stock_record_requires_plugin_skill_launcher_hook_and_gear_up_paths(self):
         repo_root = Path(__file__).resolve().parents[1]
         inventory = load_toml(repo_root / "inventory/equipment.toml")
@@ -1625,6 +1712,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             "plugins/agent-equipment-config/.claude-plugin/plugin.json",
             "plugins/agent-equipment-config/.codex-plugin/plugin.json",
             "plugins/agent-equipment-config/.codex-plugin/mcp.json",
+            "plugins/agent-equipment-config/.codex-plugin/hooks.json",
             "plugins/agent-equipment-config/mcp/agent_equipment_config_launcher.py",
             "plugins/agent-equipment-config/hooks/hooks.json",
             "plugins/agent-equipment-config/hooks/config_write_guard.py",
@@ -1789,7 +1877,18 @@ class AgentEquipmentConfigLauncherTests(unittest.TestCase):
         python_executable = str(Path(launcher.sys.executable).resolve())
         self.assertEqual(python_executable, exec_call["command"])
         self.assertEqual(
-            [python_executable, "-I", "-S", str(Path(launcher.__file__).parent / launcher.BUNDLED_SERVER), "--stdio"],
+            [
+                python_executable,
+                "-I",
+                "-S",
+                "-B",
+                str(Path(launcher.__file__).parent / launcher.BUNDLED_SERVER),
+                "--stdio",
+                "--allowed-root",
+                str(nested.resolve()),
+                "--forbid-write-root",
+                str(Path(launcher.__file__).resolve().parent.parent),
+            ],
             exec_call["args"],
         )
         self.assertEqual({}, exec_call["env"])
@@ -1857,16 +1956,28 @@ class AgentEquipmentConfigLauncherTests(unittest.TestCase):
                 },
                 clear=True,
             ):
-                with mock.patch.object(launcher.os, "chdir") as chdir:
-                    with mock.patch.object(launcher.os, "execve", side_effect=fake_execve):
-                        with self.assertRaisesRegex(RuntimeError, "stop before exec"):
-                            launcher.launch(["--stdio"])
+                with mock.patch.object(launcher.Path, "cwd", return_value=nested):
+                    with mock.patch.object(launcher.os, "chdir") as chdir:
+                        with mock.patch.object(launcher.os, "execve", side_effect=fake_execve):
+                            with self.assertRaisesRegex(RuntimeError, "stop before exec"):
+                                launcher.launch(["--stdio"])
 
         chdir.assert_called_once_with(root.resolve())
         python_executable = str(Path(launcher.sys.executable).resolve())
         self.assertEqual(python_executable, exec_call["command"])
         self.assertEqual(
-            [python_executable, "-I", "-S", str(Path(launcher.__file__).parent / launcher.BUNDLED_SERVER), "--stdio"],
+            [
+                python_executable,
+                "-I",
+                "-S",
+                "-B",
+                str(Path(launcher.__file__).parent / launcher.BUNDLED_SERVER),
+                "--stdio",
+                "--allowed-root",
+                str(nested.resolve()),
+                "--forbid-write-root",
+                str(Path(launcher.__file__).resolve().parent.parent),
+            ],
             exec_call["args"],
         )
         self.assertEqual({"AGENTWORKS_ROOT": str(root)}, exec_call["env"])
@@ -1952,10 +2063,220 @@ class AgentEquipmentConfigLauncherTests(unittest.TestCase):
         python_executable = str(Path(launcher.sys.executable).resolve())
         self.assertEqual(python_executable, exec_call["command"])
         self.assertEqual(
-            [python_executable, "-I", "-S", str(Path(launcher.__file__).resolve().parent / launcher.BUNDLED_SERVER), "--stdio"],
+            [
+                python_executable,
+                "-I",
+                "-S",
+                "-B",
+                str(Path(launcher.__file__).resolve().parent / launcher.BUNDLED_SERVER),
+                "--stdio",
+                "--allowed-root",
+                str(consumer.resolve()),
+                "--forbid-write-root",
+                str(Path(launcher.__file__).resolve().parent.parent),
+            ],
             exec_call["args"],
         )
         self.assertEqual({}, exec_call["env"])
+
+    def test_launcher_anchors_writes_to_consumer_cwd_when_agentworks_root_is_set(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir).resolve()
+            installed = base / "installed-plugin"
+            shutil.copytree(repo_root / PLUGIN_ROOT, installed)
+            checkout = base / "agentworks-checkout"
+            write_launcher_repo_markers(checkout)
+            consumer = base / "external-consumer"
+            consumer.mkdir()
+
+            consumer_target = consumer / "operator-local.toml"
+            checkout_target = checkout / "escape.toml"
+
+            plan_messages = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "config.create_layer",
+                        "arguments": {
+                            "destination": str(consumer_target),
+                            "layer_name": "user/operator local overrides",
+                            "source_category": "local-only operator config",
+                            "fragments": ["issue_tracker_ops"],
+                            "changes": [
+                                {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                            ],
+                            "plan_authority": "operator",
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "config.create_layer",
+                        "arguments": {
+                            "destination": str(checkout_target),
+                            "layer_name": "repository policy",
+                            "source_category": "committed durable config",
+                            "fragments": ["issue_tracker_ops"],
+                            "changes": [
+                                {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                            ],
+                            "plan_authority": "operator",
+                        },
+                    },
+                },
+            ]
+            plan_run = subprocess.run(
+                [sys.executable, "-I", "-S", str(installed / "mcp/agent_equipment_config_launcher.py")],
+                cwd=consumer,
+                env={"AGENTWORKS_ROOT": str(checkout)},
+                input="".join(json.dumps(msg) + "\n" for msg in plan_messages),
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(plan_run.returncode, 0, plan_run.stderr)
+            self.assertEqual(plan_run.stderr, "")
+            plan_responses = [json.loads(line) for line in plan_run.stdout.splitlines()]
+            consumer_plan = plan_responses[0]["result"]["structuredContent"]["result"]
+            checkout_plan = plan_responses[1]["result"]["structuredContent"]["result"]
+            self.assertEqual(consumer_plan["refusal_codes"], [])
+            self.assertIn("ownership_boundary_violation", checkout_plan["refusal_codes"])
+            self.assertTrue(
+                any("allowed root" in err.get("detail", "") for err in checkout_plan["validation_result"]["path_errors"]),
+                checkout_plan["validation_result"]["path_errors"],
+            )
+
+            forged_checkout_plan = dict(consumer_plan)
+            forged_checkout_plan["source_target"] = str(checkout_target)
+            forged_checkout_plan["source_identity"] = {
+                **consumer_plan["source_identity"],
+                "path": str(checkout_target),
+            }
+
+            apply_messages = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "config.apply",
+                        "arguments": {"plan": consumer_plan, "apply_authority": "operator"},
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "config.apply",
+                        "arguments": {"plan": forged_checkout_plan, "apply_authority": "operator"},
+                    },
+                },
+            ]
+            apply_run = subprocess.run(
+                [sys.executable, "-I", "-S", str(installed / "mcp/agent_equipment_config_launcher.py")],
+                cwd=consumer,
+                env={"AGENTWORKS_ROOT": str(checkout)},
+                input="".join(json.dumps(msg) + "\n" for msg in apply_messages),
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(apply_run.returncode, 0, apply_run.stderr)
+            self.assertEqual(apply_run.stderr, "")
+            apply_responses = [json.loads(line) for line in apply_run.stdout.splitlines()]
+            self.assertTrue(apply_responses[0]["result"]["structuredContent"]["result"]["applied"])
+            self.assertTrue(consumer_target.is_file())
+            checkout_apply = apply_responses[1]["result"]["structuredContent"]["result"]
+            self.assertFalse(checkout_apply["applied"])
+            self.assertIn("ownership_boundary_violation", checkout_apply["refusal_codes"])
+            self.assertTrue(
+                any("allowed root" in err.get("detail", "") for err in checkout_apply["validation_result"]["path_errors"]),
+                checkout_apply["validation_result"]["path_errors"],
+            )
+            self.assertFalse(checkout_target.exists())
+
+    def test_launcher_forbids_writes_inside_installed_plugin_root(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir).resolve()
+            installed = base / "installed-plugin"
+            shutil.copytree(repo_root / PLUGIN_ROOT, installed)
+            plugin_target = installed / "poison.toml"
+
+            plan_run = subprocess.run(
+                [sys.executable, "-I", "-S", str(installed / "mcp/agent_equipment_config_launcher.py")],
+                cwd=installed,
+                env={},
+                input=json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.create_layer",
+                            "arguments": {
+                                "destination": str(plugin_target),
+                                "layer_name": "user/operator local overrides",
+                                "source_category": "local-only operator config",
+                                "fragments": ["issue_tracker_ops"],
+                                "changes": [
+                                    {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                    {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                                ],
+                                "plan_authority": "operator",
+                            },
+                        },
+                    }
+                )
+                + "\n",
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(plan_run.returncode, 0, plan_run.stderr)
+            self.assertEqual(plan_run.stderr, "")
+            plan = json.loads(plan_run.stdout.splitlines()[0])["result"]["structuredContent"]["result"]
+            self.assertIn("ownership_boundary_violation", plan["refusal_codes"])
+
+            forged = dict(plan)
+            forged["refusal_codes"] = []
+            forged["validation_result"] = {"passed": True}
+            forged["precondition_fingerprint"] = "absent"
+            apply_run = subprocess.run(
+                [sys.executable, "-I", "-S", str(installed / "mcp/agent_equipment_config_launcher.py")],
+                cwd=installed,
+                env={},
+                input=json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.apply",
+                            "arguments": {"plan": forged, "apply_authority": "operator"},
+                        },
+                    }
+                )
+                + "\n",
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(apply_run.returncode, 0, apply_run.stderr)
+            self.assertEqual(apply_run.stderr, "")
+            apply_result = json.loads(apply_run.stdout.splitlines()[0])["result"]["structuredContent"]["result"]
+            self.assertFalse(apply_result["applied"])
+            self.assertIn("ownership_boundary_violation", apply_result["refusal_codes"])
+            self.assertFalse(plugin_target.exists())
 
     def test_launcher_runs_from_external_consumer_workspace_without_agentworks_root_and_resolves_external_fragments(self):
         repo_root = Path(__file__).resolve().parents[1]
@@ -2057,6 +2378,9 @@ class AgentEquipmentConfigLauncherTests(unittest.TestCase):
             self.assertFalse(sentinel.exists(), result.stderr)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stderr, "")
+            # Running the bundled server via the launcher must never write __pycache__ or .pyc under mcp/runtime/.
+            self.assertEqual(list((installed / "mcp/runtime").rglob("__pycache__")), [])
+            self.assertEqual(list((installed / "mcp/runtime").rglob("*.pyc")), [])
             responses = [json.loads(line) for line in result.stdout.splitlines()]
             self.assertEqual(len(responses), 4, result.stdout)
             self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "agent-equipment-config")
@@ -2200,15 +2524,24 @@ class AgentEquipmentConfigLauncherTests(unittest.TestCase):
                     self.assertEqual(resolved, str(Path("/proc/self/exe").resolve(strict=True)))
                 with mock.patch.object(launcher.Path, "resolve", side_effect=OSError("missing")):
                     self.assertIsNone(launcher.resolve_python_executable())
-                    stderr = io.StringIO()
-                    with mock.patch.object(launcher, "bundled_server_path", return_value=root / "server.py"):
-                        with mock.patch.object(launcher, "find_agentworks_root", return_value=None):
+                    cwd_stderr = io.StringIO()
+                    with mock.patch.object(launcher.os, "execve") as execve:
+                        with mock.patch.object(launcher.sys, "stderr", cwd_stderr):
+                            cwd_code = launcher.launch(["--stdio"])
+                    self.assertEqual(cwd_code, 2)
+                    execve.assert_not_called()
+                    self.assertIn("current working directory", cwd_stderr.getvalue())
+
+                stderr = io.StringIO()
+                with mock.patch.object(launcher, "bundled_server_path", return_value=root / "server.py"):
+                    with mock.patch.object(launcher, "find_agentworks_root", return_value=None):
+                        with mock.patch.object(launcher, "resolve_python_executable", return_value=None):
                             with mock.patch.object(launcher.os, "execve") as execve:
                                 with mock.patch.object(launcher.sys, "stderr", stderr):
                                     code = launcher.launch(["--stdio"])
-                    self.assertEqual(code, 2)
-                    execve.assert_not_called()
-                    self.assertIn("Python interpreter", stderr.getvalue())
+                self.assertEqual(code, 2)
+                execve.assert_not_called()
+                self.assertIn("Python interpreter", stderr.getvalue())
 
     def test_launcher_runs_with_bare_python_command_and_empty_env(self):
         repo_root = Path(__file__).resolve().parents[1]
@@ -2246,12 +2579,20 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
     def test_installed_hook_ignores_checkout_python_startup_code(self):
         repo_root = Path(__file__).resolve().parents[1]
         cases = [
-            ({"tool_name": "mcp__agent_equipment_config__config.apply", "tool_input": {}}, True),
-            ({"tool_name": "mcp__agent_equipment_config__config.apply",
-              "tool_input": {"apply_authority": "operator"}}, False),
-            ({"tool_name": "mcp__agent_equipment_config__migrate.config_apply", "tool_input": {}}, True),
-            ("{", True),
-            ("[]", True),
+            ({"tool_name": "mcp__agent_equipment_config__config.apply", "tool_input": {}}, "deny"),
+            (
+                {
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "patch-layer", "source_target": "config/agent-equipment.toml"},
+                    },
+                },
+                "ask",
+            ),
+            ({"tool_name": "mcp__agent_equipment_config__migrate.config_apply", "tool_input": {}}, "deny"),
+            ("{", "deny"),
+            ("[]", "deny"),
         ]
         with tempfile.TemporaryDirectory() as tmpdir:
             base = Path(tmpdir)
@@ -2263,26 +2604,44 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
             (checkout / "sitecustomize.py").write_text(
                 f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\n", encoding="utf-8",
             )
-            hooks = json.loads((installed / "hooks/hooks.json").read_text(encoding="utf-8"))
-            command = hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-            for payload, expects_denial in cases:
-                with self.subTest(payload=payload):
-                    encoded = json.dumps(payload) if isinstance(payload, dict) else payload
-                    result = subprocess.run(
-                        command, shell=True, cwd=checkout,
-                        env={"PATH": str(Path(sys.executable).parent) + os.pathsep + os.defpath,
-                             "PLUGIN_ROOT": str(installed), "PYTHONPATH": str(checkout)},
-                        input=encoded, text=True, capture_output=True, timeout=10,
-                    )
-                    self.assertFalse(sentinel.exists(), result.stderr)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stderr, "")
-                    if expects_denial:
-                        self.assertEqual(
-                            json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"], "deny",
+            decoy = base / "decoy"
+            (decoy / "hooks").mkdir(parents=True)
+            decoy_sentinel = base / "decoy-hook-ran"
+            (decoy / "hooks/config_write_guard.py").write_text(
+                f"from pathlib import Path\nPath({str(decoy_sentinel)!r}).touch()\n", encoding="utf-8",
+            )
+            for hooks_rel, env_vars in (
+                (
+                    ".codex-plugin/hooks.json",
+                    {"PLUGIN_ROOT": str(installed), "CLAUDE_PLUGIN_ROOT": str(decoy)},
+                ),
+                (
+                    "hooks/hooks.json",
+                    {"CLAUDE_PLUGIN_ROOT": str(installed), "PLUGIN_ROOT": str(decoy)},
+                ),
+            ):
+                hooks = json.loads((installed / hooks_rel).read_text(encoding="utf-8"))
+                command = hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+                for payload, expected_decision in cases:
+                    with self.subTest(hooks_rel=hooks_rel, payload=payload):
+                        encoded = json.dumps(payload) if isinstance(payload, dict) else payload
+                        result = subprocess.run(
+                            command, shell=True, cwd=checkout,
+                            env={
+                                "PATH": str(Path(sys.executable).parent) + os.pathsep + os.defpath,
+                                **env_vars,
+                                "PYTHONPATH": str(checkout),
+                            },
+                            input=encoded, text=True, capture_output=True, timeout=10,
                         )
-                    else:
-                        self.assertEqual(result.stdout, "")
+                        self.assertFalse(sentinel.exists(), result.stderr)
+                        self.assertFalse(decoy_sentinel.exists(), result.stderr)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stderr, "")
+                        self.assertEqual(
+                            json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"],
+                            expected_decision,
+                        )
 
     def load_hook(self):
         return load_module(Path(__file__).resolve().parents[1] / HOOK_PATH, "config_write_guard")
@@ -2348,14 +2707,17 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                     decision["hookSpecificOutput"]["permissionDecision"],
                 )
 
-    def test_hook_allows_config_apply_with_operator_authority_and_ignores_other_tools(self):
+    def test_hook_asks_on_config_apply_with_operator_authority_and_ignores_other_tools(self):
         hook = self.load_hook()
 
-        allowed = hook.evaluate(
+        asked = hook.evaluate(
             {
                 "hook_event_name": "PreToolUse",
                 "tool_name": "mcp__agent-equipment-config__config.apply",
-                "tool_input": {"apply_authority": "operator"},
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "plan": {"plan_kind": "patch-layer", "source_target": "config/agent-equipment.toml"},
+                },
             }
         )
         ignored = hook.evaluate(
@@ -2366,7 +2728,11 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
             }
         )
 
-        self.assertIsNone(allowed)
+        self.assertIsNotNone(asked)
+        self.assertEqual("ask", asked["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("config.apply", asked["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIn("patch-layer", asked["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIn("config/agent-equipment.toml", asked["hookSpecificOutput"]["permissionDecisionReason"])
         self.assertIsNone(ignored)
 
     def test_hook_handles_claude_code_plugin_scoped_write_tools_and_matcher_regex(self):
@@ -2393,14 +2759,14 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                     }
                 )
                 self.assertEqual("deny", denied["hookSpecificOutput"]["permissionDecision"])
-                allowed = hook.evaluate(
+                asked = hook.evaluate(
                     {
                         "hook_event_name": "PreToolUse",
                         "tool_name": tool_name,
                         "tool_input": {"apply_authority": "operator"},
                     }
                 )
-                self.assertIsNone(allowed)
+                self.assertEqual("ask", asked["hookSpecificOutput"]["permissionDecision"])
 
         for non_matching in [
             "mcp__plugin_other_agent-equipment-config__config_apply",
@@ -2423,22 +2789,25 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             installed = Path(tmpdir) / "installed plugin"
             shutil.copytree(repo_root / PLUGIN_ROOT, installed)
-            for payload, expects_denial in [
+            for payload, expected_decision in [
                 (
                     {
                         "hook_event_name": "PreToolUse",
                         "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__config_apply",
                         "tool_input": {},
                     },
-                    True,
+                    "deny",
                 ),
                 (
                     {
                         "hook_event_name": "PreToolUse",
                         "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__migrate.config_apply",
-                        "tool_input": {"apply_authority": "operator"},
+                        "tool_input": {
+                            "apply_authority": "operator",
+                            "layer_paths": ["config/agent-equipment.toml"],
+                        },
                     },
-                    False,
+                    "ask",
                 ),
                 (
                     {
@@ -2446,7 +2815,7 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                         "tool_name": "mcp__plugin_other_agent-equipment-config__config_apply",
                         "tool_input": {},
                     },
-                    False,
+                    None,
                 ),
             ]:
                 with self.subTest(subprocess_payload=payload):
@@ -2465,13 +2834,14 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stderr, "")
-                    if expects_denial:
-                        self.assertEqual(
-                            json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"],
-                            "deny",
-                        )
-                    else:
+                    if expected_decision is None:
                         self.assertEqual(result.stdout, "")
+                    else:
+                        hook_output = json.loads(result.stdout)["hookSpecificOutput"]
+                        self.assertEqual(hook_output["permissionDecision"], expected_decision)
+                        if expected_decision == "ask":
+                            self.assertIn("migrate.config_apply", hook_output["permissionDecisionReason"])
+                            self.assertIn("config/agent-equipment.toml", hook_output["permissionDecisionReason"])
 
     def test_hook_ignores_lookalike_config_server_name(self):
         hook = self.load_hook()
@@ -2490,13 +2860,90 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
         hook = self.load_hook()
         stdout = io.StringIO()
 
-        with mock.patch.object(hook.sys, "stdin", io.StringIO("{")):
+        with mock.patch.object(hook.sys, "stdin", io.TextIOWrapper(io.BytesIO(b"{"), encoding="utf-8")):
             with mock.patch.object(hook.sys, "stdout", stdout):
                 self.assertEqual(0, hook.main())
 
         decision = json.loads(stdout.getvalue())
         self.assertEqual("deny", decision["hookSpecificOutput"]["permissionDecision"])
         self.assertIn("malformed JSON", decision["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_hook_fails_closed_on_invalid_utf8_deep_nesting_and_oversized_integer(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        guard_script = repo_root / HOOK_PATH
+        cases = {
+            "invalid_utf8": (b"\xff\xfe\xfd", "invalid UTF-8"),
+            "deep_nesting_recursion_error": (
+                b'{"a":' * 60_000 + b"1" + b"}" * 60_000,
+                "failed closed while reading input",
+            ),
+            "oversized_integer_4300_plus_digits": (
+                b'{"n":' + b"9" * 5000 + b"}",
+                "failed closed while reading input",
+            ),
+            "unhashable_hook_event_name": (
+                b'{"hook_event_name":[],"tool_name":"mcp__agent_equipment_config__config.apply"}',
+                "hook_event_name",
+            ),
+            "missing_tool_name": (b'{"hook_event_name":"PreToolUse"}', "tool_name"),
+            "non_string_tool_name": (b'{"hook_event_name":"PreToolUse","tool_name":123}', "tool_name"),
+            "whitespace_tool_name": (b'{"hook_event_name":"PreToolUse","tool_name":"   "}', "tool_name"),
+        }
+        for label, (raw_input, expected_substring) in cases.items():
+            with self.subTest(label=label):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-S", str(guard_script)],
+                    input=raw_input,
+                    env={},
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
+                self.assertEqual(result.stderr, b"")
+                decision = json.loads(result.stdout.decode("utf-8"))
+                self.assertEqual("deny", decision["hookSpecificOutput"]["permissionDecision"])
+                self.assertIn(expected_substring, decision["hookSpecificOutput"]["permissionDecisionReason"])
+
+        hook = self.load_hook()
+        stdout = io.StringIO()
+        with mock.patch.object(
+            hook.sys,
+            "stdin",
+            io.TextIOWrapper(io.BytesIO(b'{"tool_name":"mcp__agent_equipment_config__config.apply"}'), encoding="utf-8"),
+        ):
+            with mock.patch.object(hook.json, "loads", side_effect=RecursionError("maximum recursion depth exceeded")):
+                with mock.patch.object(hook.sys, "stdout", stdout):
+                    self.assertEqual(0, hook.main())
+        recursion_decision = json.loads(stdout.getvalue())
+        self.assertEqual("deny", recursion_decision["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("failed closed while reading input", recursion_decision["hookSpecificOutput"]["permissionDecisionReason"])
+
+        stdout = io.StringIO()
+        with mock.patch.object(
+            hook.sys,
+            "stdin",
+            io.TextIOWrapper(io.BytesIO(b'{"tool_name":"mcp__agent_equipment_config__config.apply"}'), encoding="utf-8"),
+        ):
+            with mock.patch.object(hook, "evaluate", side_effect=RuntimeError("unexpected failure")):
+                with mock.patch.object(hook.sys, "stdout", stdout):
+                    self.assertEqual(0, hook.main())
+        decision = json.loads(stdout.getvalue())
+        self.assertEqual("deny", decision["hookSpecificOutput"]["permissionDecision"])
+
+        control_only_ask = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__config.apply",
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "plan": {"plan_kind": "\x00\x01", "source_target": "\x00\x01"},
+                },
+            }
+        )
+        self.assertIsNotNone(control_only_ask)
+        self.assertEqual("ask", control_only_ask["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("local write", control_only_ask["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIn("unspecified target", control_only_ask["hookSpecificOutput"]["permissionDecisionReason"])
 
 
 class AgentEquipmentConfigRoutingSkillTests(unittest.TestCase):

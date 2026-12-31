@@ -75,6 +75,15 @@ def bundled_server_path() -> Path | None:
         or not tools_dir.is_dir()
     ):
         return None
+    try:
+        runtime_entries = list(runtime_dir.iterdir())
+        tools_entries = list(tools_dir.iterdir())
+    except OSError:
+        return None
+    if any(entry.name != "tools" for entry in runtime_entries):
+        return None
+    if {entry.name for entry in tools_entries} != set(BUNDLED_RUNTIME_FILES):
+        return None
     for name in BUNDLED_RUNTIME_FILES:
         entry = tools_dir / name
         if entry.is_symlink() or not entry.is_file():
@@ -113,6 +122,14 @@ def server_environment() -> dict[str, str]:
 
 def launch(argv: list[str] | None = None) -> int:
     _argv = argv if argv is not None else sys.argv[1:]
+    try:
+        initial_cwd = Path.cwd().resolve(strict=True)
+    except OSError as error:
+        print(
+            f"Agent Equipment Config MCP launcher could not resolve current working directory: {error}",
+            file=sys.stderr,
+        )
+        return 2
     root = find_agentworks_root(
         env_root=os.environ.get("AGENTWORKS_ROOT"),
     )
@@ -135,12 +152,24 @@ def launch(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    plugin_root = Path(__file__).resolve().parent.parent
     if root is not None:
         os.chdir(root)
     try:
         os.execve(
             python_executable,
-            [python_executable, "-I", "-S", str(server), *_argv],
+            [
+                python_executable,
+                "-I",
+                "-S",
+                "-B",
+                str(server),
+                *_argv,
+                "--allowed-root",
+                str(initial_cwd),
+                "--forbid-write-root",
+                str(plugin_root),
+            ],
             server_environment(),
         )
     except OSError as error:

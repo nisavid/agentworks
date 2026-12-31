@@ -67,12 +67,19 @@ Config is absent, fall back cleanly to the consuming equipment's plain handoff.
 Prefer read-only inspect, validate, explain, diff, and migration-preview
 operations while shaping the work.
 
-Use `config.apply` or `migrate.config_apply` only when a reviewed plan is ready
-and the call includes `apply_authority = "operator"`. Harnesses that load
-`hooks/hooks.json` (Codex and Claude Code, including Claude Code's
-plugin-scoped MCP tool names) deny those local-write MCP calls in `PreToolUse`
-when that authority is missing; the runtime itself enforces
-`apply_authority = "operator"` across every harness.
+Use `config.apply` or `migrate.config_apply` only when a reviewed plan is ready,
+the target `.toml` path sits under the operator-anchored root without symlinks
+(never inside the installed plugin root), and the call includes caller intent
+marker `apply_authority = "operator"` (passing `layer_paths` on `config.apply`
+whenever other layers hold Policy Authority locks). Local writes default to
+resolved `Path.cwd()` (the launcher pins `--allowed-root` to initial `cwd` and
+forbids the installed plugin root) with no MCP caller override: absolute paths
+outside the anchored root work for read-only MCP calls, while writes outside it
+require the bundled CLI with `--allowed-root <dir>`. Actual write authorization
+comes from operator confirmation (the `PreToolUse` guard hook in
+`hooks/hooks.json` / `.codex-plugin/hooks.json` denies missing
+`apply_authority = "operator"` and returns `"ask"` when present) or direct CLI
+operator execution.
 
 ## Boundaries
 

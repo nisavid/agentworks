@@ -1,4 +1,5 @@
 import ast
+import contextlib
 import io
 import json
 import os
@@ -539,11 +540,11 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
                 name,
             )
 
-        # config.apply keeps required=["plan", "apply_authority"], adds optional fragment_paths, still excludes layer_paths/fragments/changes
+        # config.apply keeps required=["plan", "apply_authority"], adds optional layer_paths & fragment_paths, still excludes fragments/changes
         apply_schema = tools["config.apply"]["inputSchema"]
         self.assertEqual(apply_schema["required"], ["plan", "apply_authority"])
         self.assertIn("fragment_paths", apply_schema["properties"])
-        self.assertNotIn("layer_paths", apply_schema["properties"])
+        self.assertIn("layer_paths", apply_schema["properties"])
         self.assertNotIn("fragments", apply_schema["properties"])
         self.assertNotIn("changes", apply_schema["properties"])
 
@@ -558,7 +559,7 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
         self.assertIn("must be at least 1 character(s) long", empty_item["content"][0]["text"])
 
     def test_cli_and_mcp_parity_for_authoring_and_apply_with_external_fragments(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             repo_layer = root / "repo.toml"
             shutil.copyfile(ROLECASTING_REPO_POLICY, repo_layer)
@@ -719,7 +720,7 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
             self.assertEqual(created_doc["real_skills_unleashed"]["workflow_mode"], "interactive")
 
     def test_cli_and_mcp_migration_preview_and_apply_for_external_fragment(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             stale_layer = self.write_file(
                 root,
@@ -992,7 +993,7 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
         )
 
     def test_config_apply_refuses_mismatched_version_and_symlink_fragment_and_supports_cli_stdin(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             frag_v1 = self.write_json(root, "ext_v1.json", self.minimal_descriptor(namespace="ext_ns", version=1))
             frag_v2 = self.write_json(root, "ext_v2.json", self.minimal_descriptor(namespace="ext_ns", version=2))
@@ -1463,7 +1464,7 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
                         agent_equipment_config.load_schema_fragment(path)
 
     def test_fragment_version_downgrade_fails_closed_across_resolve_validate_and_apply(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             frag_v1 = self.write_json(root, "rolecasting_v1.json", self.minimal_descriptor(namespace="ext_ver", version=1))
             frag_v2 = self.write_json(root, "rolecasting_v2.json", self.minimal_descriptor(namespace="ext_ver", version=2))
@@ -1580,7 +1581,7 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
         self.assertNotIn("NUL", mcp_res["content"][0]["text"])
 
     def test_config_patch_and_apply_succeed_when_layer_carries_deprecated_field(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_file(
                 root,
@@ -1851,7 +1852,7 @@ class ExternalSchemaFragmentTests(unittest.TestCase):
                     self.assertIn(agent_equipment_config.MCP_FRAGMENT_LOAD_ERROR, mcp_res["content"][0]["text"])
 
     def test_config_apply_requires_all_reviewed_effective_namespaces(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             combined_layer = self.write_file(
                 root,

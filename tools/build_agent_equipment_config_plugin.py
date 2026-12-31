@@ -29,8 +29,6 @@ def main() -> int:
             for entry in directory.iterdir():
                 if entry.name in allowed:
                     continue
-                if entry.name == "__pycache__" and not entry.is_symlink() and entry.is_dir():
-                    continue
                 unexpected.append(entry.relative_to(BUNDLE.parent).as_posix())
         except OSError as error:
             parser.error(f"cannot inspect runtime bundle: {error}")

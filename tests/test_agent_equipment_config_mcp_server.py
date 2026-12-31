@@ -1,3 +1,4 @@
+import io
 import json
 import select
 import subprocess
@@ -17,10 +18,16 @@ from tools import agent_equipment_config_mcp_server
 
 
 class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
-    def run_server_raw(self, payload: str) -> tuple[list[dict[str, object]], str, int]:
+    def run_server_raw(
+        self,
+        payload: str,
+        *,
+        cwd: Path = ROOT,
+        extra_args: list[str] | None = None,
+    ) -> tuple[list[dict[str, object]], str, int]:
         process = subprocess.Popen(
-            [sys.executable, str(SERVER)],
-            cwd=ROOT,
+            [sys.executable, str(SERVER), *(extra_args or [])],
+            cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -30,9 +37,15 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
         responses = [json.loads(line) for line in stdout.splitlines() if line]
         return responses, stderr, process.returncode
 
-    def run_server(self, messages: list[dict[str, object]]) -> tuple[list[dict[str, object]], str, int]:
+    def run_server(
+        self,
+        messages: list[dict[str, object]],
+        *,
+        cwd: Path = ROOT,
+        extra_args: list[str] | None = None,
+    ) -> tuple[list[dict[str, object]], str, int]:
         payload = "".join(json.dumps(message, separators=(",", ":")) + "\n" for message in messages)
-        return self.run_server_raw(payload)
+        return self.run_server_raw(payload, cwd=cwd, extra_args=extra_args)
 
     def test_server_initializes_and_lists_config_tools(self):
         responses, stderr, returncode = self.run_server(
@@ -129,12 +142,19 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
             tools["config.apply"]["x-agentworks"]["approval_requirements"],
             ["explicit operator or host approval before mutation-capable call"],
         )
-        self.assertEqual(tools["config.apply"]["x-agentworks"]["auth_source"], "per-call apply_authority")
+        self.assertEqual(
+            tools["config.apply"]["x-agentworks"]["auth_source"],
+            "caller intent marker apply_authority plus operator confirmation",
+        )
         self.assertFalse(tools["migrate.config_apply"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["migrate.config_apply"]["annotations"]["destructiveHint"])
         self.assertEqual(
             tools["migrate.config_apply"]["x-agentworks"]["approval_requirements"],
-            ["per-call apply_authority"],
+            ["explicit operator or host approval before mutation-capable call"],
+        )
+        self.assertEqual(
+            tools["migrate.config_apply"]["x-agentworks"]["auth_source"],
+            "caller intent marker apply_authority plus operator confirmation",
         )
         self.assertEqual(stderr, "")
 
@@ -362,7 +382,8 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
         fixture_dir = ROOT / "tests" / "fixtures" / "agent_equipment_config"
         fragment_path = fixture_dir / "rolecasting.fragment.json"
         with tempfile.TemporaryDirectory() as tmpdir:
-            destination = Path(tmpdir) / "operator-local.toml"
+            workspace = Path(tmpdir)
+            destination = workspace / "operator-local.toml"
             responses, stderr, returncode = self.run_server(
                 [
                     {
@@ -385,12 +406,38 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
                             },
                         },
                     }
-                ]
+                ],
+                cwd=workspace,
             )
             self.assertEqual(returncode, 0, stderr)
             self.assertEqual(stderr, "")
             plan = responses[0]["result"]["structuredContent"]["result"]
             self.assertEqual(plan["refusal_codes"], [])
+
+            # Server anchored to ROOT must refuse applying into workspace outside its cwd.
+            outside_responses, outside_stderr, outside_code = self.run_server(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 99,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.apply",
+                            "arguments": {
+                                "plan": plan,
+                                "apply_authority": "operator",
+                                "fragment_paths": [str(fragment_path)],
+                            },
+                        },
+                    }
+                ],
+                cwd=ROOT,
+            )
+            self.assertEqual(outside_code, 0, outside_stderr)
+            outside_payload = outside_responses[0]["result"]["structuredContent"]["result"]
+            self.assertFalse(outside_payload["applied"])
+            self.assertIn("ownership_boundary_violation", outside_payload["refusal_codes"])
+            self.assertFalse(destination.exists())
 
             apply_responses, apply_stderr, apply_code = self.run_server(
                 [
@@ -407,7 +454,8 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
                             },
                         },
                     }
-                ]
+                ],
+                cwd=workspace,
             )
             self.assertEqual(apply_code, 0, apply_stderr)
             self.assertEqual(apply_stderr, "")
@@ -481,3 +529,295 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
             self.assertTrue(result["isError"])
             self.assertIn("schema fragment validation failed: invalid schema fragment", result["content"][0]["text"])
         self.assertIn("tools", responses[2]["result"])
+
+    def test_server_enforces_cli_allowed_root_and_forbid_write_root(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir).resolve()
+            consumer_dir = base / "consumer"
+            other_dir = base / "other"
+            plugin_dir = consumer_dir / "installed-plugin"
+            consumer_dir.mkdir()
+            other_dir.mkdir()
+            plugin_dir.mkdir()
+
+            read_only_layer = other_dir / "readonly.toml"
+            read_only_layer.write_text(
+                textwrap.dedent(
+                    """
+                    [agent_equipment_config.layer]
+                    name = "repository policy"
+                    category = "committed durable config"
+
+                    [issue_tracker_ops]
+                    mode = "dry-run"
+                    external_disclosure = "blocked"
+                    """
+                ).lstrip(),
+                encoding="utf-8",
+            )
+
+            allowed_dest = consumer_dir / "allowed.toml"
+            outside_dest = other_dir / "outside.toml"
+            plugin_dest = plugin_dir / "inside-plugin.toml"
+            extra_args = [
+                "--allowed-root",
+                str(consumer_dir),
+                "--forbid-write-root",
+                str(plugin_dir),
+            ]
+
+            responses, stderr, returncode = self.run_server(
+                [
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.resolve",
+                            "arguments": {
+                                "layer_paths": [str(read_only_layer)],
+                                "fragments": ["issue_tracker_ops"],
+                                "requested_behavior": "advisory",
+                            },
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.create_layer",
+                            "arguments": {
+                                "destination": str(allowed_dest),
+                                "layer_name": "repository policy",
+                                "source_category": "committed durable config",
+                                "fragments": ["issue_tracker_ops"],
+                                "changes": [
+                                    {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                    {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                                ],
+                                "plan_authority": "operator",
+                            },
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.create_layer",
+                            "arguments": {
+                                "destination": str(outside_dest),
+                                "layer_name": "repository policy",
+                                "source_category": "committed durable config",
+                                "fragments": ["issue_tracker_ops"],
+                                "changes": [
+                                    {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                    {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                                ],
+                                "plan_authority": "operator",
+                            },
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.create_layer",
+                            "arguments": {
+                                "destination": str(plugin_dest),
+                                "layer_name": "repository policy",
+                                "source_category": "committed durable config",
+                                "fragments": ["issue_tracker_ops"],
+                                "changes": [
+                                    {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                    {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                                ],
+                                "plan_authority": "operator",
+                            },
+                        },
+                    },
+                ],
+                cwd=other_dir,
+                extra_args=extra_args,
+            )
+
+            self.assertEqual(returncode, 0, stderr)
+            self.assertEqual(stderr, "")
+            tools = {tool["name"]: tool for tool in responses[0]["result"]["tools"]}
+            for name in ("config.apply", "config.create_layer", "config.patch", "migrate.config_apply"):
+                self.assertNotIn("allowed_root", tools[name]["inputSchema"]["properties"])
+                self.assertNotIn("forbidden_write_roots", tools[name]["inputSchema"]["properties"])
+
+            self.assertEqual(responses[1]["result"]["structuredContent"]["result"]["safety_status"], "usable")
+            allowed_plan = responses[2]["result"]["structuredContent"]["result"]
+            self.assertEqual(allowed_plan["refusal_codes"], [])
+
+            outside_create = responses[3]["result"]["structuredContent"]["result"]
+            self.assertIn("ownership_boundary_violation", outside_create["refusal_codes"])
+            self.assertTrue(
+                any("allowed root" in err.get("detail", "") for err in outside_create["validation_result"]["path_errors"]),
+                outside_create["validation_result"]["path_errors"],
+            )
+
+            plugin_create = responses[4]["result"]["structuredContent"]["result"]
+            self.assertIn("ownership_boundary_violation", plugin_create["refusal_codes"])
+            self.assertTrue(
+                any("forbidden root" in err.get("detail", "") for err in plugin_create["validation_result"]["path_errors"]),
+                plugin_create["validation_result"]["path_errors"],
+            )
+
+            outside_plan = dict(allowed_plan)
+            outside_plan["source_target"] = str(outside_dest)
+            outside_plan["source_identity"] = {
+                **allowed_plan["source_identity"],
+                "path": str(outside_dest),
+            }
+            plugin_plan = dict(allowed_plan)
+            plugin_plan["source_target"] = str(plugin_dest)
+            plugin_plan["source_identity"] = {
+                **allowed_plan["source_identity"],
+                "path": str(plugin_dest),
+            }
+
+            apply_responses, apply_stderr, apply_code = self.run_server(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 10,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.apply",
+                            "arguments": {"plan": allowed_plan, "apply_authority": "operator"},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 11,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.apply",
+                            "arguments": {"plan": outside_plan, "apply_authority": "operator"},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 12,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.apply",
+                            "arguments": {"plan": plugin_plan, "apply_authority": "operator"},
+                        },
+                    },
+                ],
+                cwd=other_dir,
+                extra_args=extra_args,
+            )
+
+            self.assertEqual(apply_code, 0, apply_stderr)
+            self.assertEqual(apply_stderr, "")
+            self.assertTrue(apply_responses[0]["result"]["structuredContent"]["result"]["applied"])
+            self.assertTrue(allowed_dest.is_file())
+
+            outside_result = apply_responses[1]["result"]["structuredContent"]["result"]
+            self.assertFalse(outside_result["applied"])
+            self.assertIn("ownership_boundary_violation", outside_result["refusal_codes"])
+            self.assertTrue(
+                any("allowed root" in err.get("detail", "") for err in outside_result["validation_result"]["path_errors"]),
+                outside_result["validation_result"]["path_errors"],
+            )
+            self.assertFalse(outside_dest.exists())
+
+            plugin_result = apply_responses[2]["result"]["structuredContent"]["result"]
+            self.assertFalse(plugin_result["applied"])
+            self.assertIn("ownership_boundary_violation", plugin_result["refusal_codes"])
+            self.assertTrue(
+                any("forbidden root" in err.get("detail", "") for err in plugin_result["validation_result"]["path_errors"]),
+                plugin_result["validation_result"]["path_errors"],
+            )
+            self.assertFalse(plugin_dest.exists())
+
+    def test_serve_stdio_materializes_forbidden_write_roots_generator_across_requests(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir).resolve()
+            plugin_dir = base / "installed-plugin"
+            plugin_dir.mkdir()
+            allowed_dest = base / "allowed.toml"
+            plugin_dest = plugin_dir / "blocked.toml"
+            messages = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "config.create_layer",
+                        "arguments": {
+                            "destination": str(allowed_dest),
+                            "layer_name": "repository policy",
+                            "source_category": "committed durable config",
+                            "fragments": ["issue_tracker_ops"],
+                            "changes": [
+                                {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                            ],
+                            "plan_authority": "operator",
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "config.create_layer",
+                        "arguments": {
+                            "destination": str(plugin_dest),
+                            "layer_name": "repository policy",
+                            "source_category": "committed durable config",
+                            "fragments": ["issue_tracker_ops"],
+                            "changes": [
+                                {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                            ],
+                            "plan_authority": "operator",
+                        },
+                    },
+                },
+            ]
+            stdin = io.StringIO("".join(json.dumps(m, separators=(",", ":")) + "\n" for m in messages))
+            stdout = io.StringIO()
+            code = agent_equipment_config_mcp_server.serve_stdio(
+                stdin=stdin,
+                stdout=stdout,
+                allowed_root=base,
+                forbidden_write_roots=(p for p in [plugin_dir]),
+            )
+
+        self.assertEqual(code, 0)
+        responses = [json.loads(line) for line in stdout.getvalue().splitlines() if line]
+        self.assertEqual(len(responses), 2)
+        self.assertEqual(responses[0]["result"]["structuredContent"]["result"]["refusal_codes"], [])
+        second = responses[1]["result"]["structuredContent"]["result"]
+        self.assertIn("ownership_boundary_violation", second["refusal_codes"])
+        self.assertTrue(
+            any("forbidden root" in err.get("detail", "") for err in second["validation_result"]["path_errors"]),
+            second["validation_result"]["path_errors"],
+        )
+
+    def test_server_rejects_empty_or_whitespace_root_flags(self):
+        for flag_args, expected_flag in [
+            (["--allowed-root", ""], "--allowed-root"),
+            (["--allowed-root", "   "], "--allowed-root"),
+            (["--forbid-write-root", ""], "--forbid-write-root"),
+            (["--forbid-write-root", "   "], "--forbid-write-root"),
+        ]:
+            with self.subTest(flag_args=flag_args):
+                responses, stderr, returncode = self.run_server(
+                    [{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}],
+                    extra_args=flag_args,
+                )
+                self.assertEqual(returncode, 2)
+                self.assertEqual(responses, [])
+                self.assertIn(expected_flag, stderr)

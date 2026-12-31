@@ -41,7 +41,8 @@ cross-harness integration surfaces:
   - Codex manifest
     [`plugins/agent-equipment-config/.codex-plugin/plugin.json`](../../../plugins/agent-equipment-config/.codex-plugin/plugin.json),
     direct [`.codex-plugin/mcp.json`](../../../plugins/agent-equipment-config/.codex-plugin/mcp.json)
-    server map, and repo marketplace
+    server map, [`.codex-plugin/hooks.json`](../../../plugins/agent-equipment-config/.codex-plugin/hooks.json),
+    and repo marketplace
     [`.agents/plugins/marketplace.json`](../../../.agents/plugins/marketplace.json).
   - Portable root `plugin.json` is deferred alongside Codex Agent-Plugins
     profile refresh and `#218` so it does not hijack Codex manifest discovery.
@@ -53,10 +54,11 @@ cross-harness integration surfaces:
   [`plugins/agent-equipment-config/skills/agent-equipment-config/SKILL.md`](../../../plugins/agent-equipment-config/skills/agent-equipment-config/SKILL.md)
   for Smith, Wielder, and Outfitter Config work, including Antigravity and Pi
   projections and bundled CLI fallback.
-- A plugin-bundled `PreToolUse` guard hook (`hooks/hooks.json` and
-  `hooks/config_write_guard.py`) that denies bare and Claude Code plugin-scoped
-  Config local-write MCP calls missing `apply_authority = "operator"` in
-  harnesses that load `hooks/hooks.json` (Codex and Claude Code).
+- A plugin-bundled `PreToolUse` guard hook (`hooks/hooks.json` for Claude Code,
+  `.codex-plugin/hooks.json` for Codex, and `hooks/config_write_guard.py`) that
+  denies bare and Claude Code plugin-scoped Config local-write MCP calls missing
+  the caller intent marker `apply_authority = "operator"` (or malformed/non-UTF-8
+  input) and returns `"ask"` for operator confirmation when it is present.
 - Wielder, Smith, and Outfitter guidance in the
   [runtime guide](../agent-equipment-config.md) and
   [integration guide](../agent-equipment-config-integration.md).
@@ -129,13 +131,14 @@ deferrals.
 - Required: Codex plugin,
   [`plugins/agent-equipment-config/.codex-plugin/plugin.json`](../../../plugins/agent-equipment-config/.codex-plugin/plugin.json),
   [`.codex-plugin/mcp.json`](../../../plugins/agent-equipment-config/.codex-plugin/mcp.json),
+  [`.codex-plugin/hooks.json`](../../../plugins/agent-equipment-config/.codex-plugin/hooks.json),
   [MCP launcher](../../../plugins/agent-equipment-config/mcp/agent_equipment_config_launcher.py),
-  [hooks](../../../plugins/agent-equipment-config/hooks/hooks.json),
   [guard hook](../../../plugins/agent-equipment-config/hooks/config_write_guard.py),
   [README](../../../plugins/agent-equipment-config/README.md), and repo
   [marketplace](../../../.agents/plugins/marketplace.json).
 - Required: Cross-harness plugin manifests,
-  [`plugins/agent-equipment-config/.claude-plugin/plugin.json`](../../../plugins/agent-equipment-config/.claude-plugin/plugin.json)
+  [`plugins/agent-equipment-config/.claude-plugin/plugin.json`](../../../plugins/agent-equipment-config/.claude-plugin/plugin.json),
+  Claude Code [hooks](../../../plugins/agent-equipment-config/hooks/hooks.json),
   and Claude Code repo
   [marketplace](../../../.claude-plugin/marketplace.json).
 - Required: Config routing skill,
@@ -173,7 +176,7 @@ ITP, closeout records, bundled CLI fallback, stdio MCP smoke paths, decoupled
 launcher isolation tests, cross-harness manifests, and routing skill.
 
 User-home live harness installations require separate operator confirmation.
-Account-backed Codex live review is deferred awaiting regaining ChatGPT access;
+Account-backed Codex live review is deferred (tracked in `#229`);
 external dependency declaration and upgrade authority belong to `#218`.
 Rollback is documentation- and manifest-scoped: revise or revert the stock
 record, plugin manifests, and linked cards if a later review withdraws a

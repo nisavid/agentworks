@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import io
 import json
 import tempfile
@@ -1350,7 +1351,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertFalse(result["migration_previews"][0]["audit_preview"]["would_rewrite_source"])
 
     def test_migration_apply_dry_run_reports_exact_changes_and_audit_records(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -1401,7 +1402,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(result["audit_records"][0]["rollback"], "restore the source file from version control or the recorded diff")
 
     def test_migration_apply_writes_eligible_source_with_operator_authority(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -1434,7 +1435,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(result["audit_records"][-1]["result"], "applied")
 
     def test_migration_apply_rewrites_exact_toml_key_only(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -1466,7 +1467,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertNotIn('operation_mode = "dry-run"', rewritten_text)
 
     def test_migration_apply_preserves_all_changes_when_multiple_fragments_target_same_file(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -1503,7 +1504,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertNotIn("run_state", rewritten_text)
 
     def test_migration_apply_accepts_trusted_configured_authority(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -1531,7 +1532,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertRegex(result["applications"][0]["audit_record"]["authority"], r"^configured:repository policy:")
 
     def test_migration_apply_rejects_authority_from_later_layer(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             repo = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -1563,7 +1564,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(result["refusals"][0]["reason"], "missing migration apply authority")
 
     def test_migration_apply_requires_authority_before_writing(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -1591,7 +1592,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(result["audit_records"][0]["decision"], "refused")
 
     def test_migration_apply_records_local_only_source_as_instance_scoped(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "local.toml", """
                 [agent_equipment_config.layer]
@@ -1625,7 +1626,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         )
         for layer_name, category, trusted, reason in cases:
             with self.subTest(category=category, trusted=trusted):
-                with tempfile.TemporaryDirectory() as tmpdir:
+                with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
                     root = Path(tmpdir)
                     trust_line = f"trusted = {str(trusted).lower()}"
                     layer = self.write_layer(root, "repo.toml", f"""
@@ -1652,7 +1653,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
                 self.assertEqual(result["refusals"][0]["reason"], reason)
 
     def test_migration_apply_projection_uses_only_realizable_migrations(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             repo = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -1687,7 +1688,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(result["refusals"][0]["source_category"], "generated cache or state")
 
     def test_migration_apply_fails_if_source_changes_before_write(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -1731,7 +1732,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
             version=2,
             fields={"mode": agent_equipment_config.FieldSpec(type="string", enum=["dry-run", "execute"])},
         )
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -1773,7 +1774,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
                 ),
             ),
         )
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -1797,7 +1798,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(result["refusals"][0]["reason"], "effective Config Safety Status is unsafe")
 
     def test_migration_apply_refuses_incomplete_inputs(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -2884,7 +2885,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["candidates"][0]["value_errors"], payload["value_errors"])
 
     def test_cli_config_patch_emits_read_only_patch_layer_plan(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -2944,7 +2945,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         )
 
     def test_cli_config_patch_refuses_ineligible_source_missing_authority_and_unsafe_config(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             generated = self.write_layer(root, "generated.toml", """
                 [agent_equipment_config.layer]
@@ -3025,7 +3026,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertIn("safety_status_blocking", unsafe_codes)
 
     def test_cli_config_patch_missing_target_reports_all_input_refusals(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             stdout = io.StringIO()
 
@@ -3049,7 +3050,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["validation_result"]["path_errors"][0]["detail"], "unknown schema field")
 
     def test_cli_config_patch_missing_target_reports_schema_invalid_values(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             stdout = io.StringIO()
 
@@ -3075,7 +3076,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["validation_result"]["value_errors"][0]["detail"], "expected one of ['dry-run', 'execute']")
 
     def test_cli_config_patch_maps_existing_secret_diagnostics_to_secret_refusal_code(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -3114,7 +3115,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertNotIn("raw-token", stdout)
 
     def test_cli_config_patch_allows_whole_secret_reference_pointer_plan(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -3150,7 +3151,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(token["secret_reference"]["name"], agent_equipment_config.REDACTED)
 
     def test_cli_config_patch_refuses_and_redacts_secret_values(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -3204,7 +3205,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertNotIn("GH_TOKEN", provider_mutation_stdout)
 
     def test_cli_authoring_surfaces_refuse_and_redact_malformed_secret_reference_payloads(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -3288,7 +3289,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         )
         proposal = agent_equipment_config.config_proposal(changes, [agent_equipment_config.issue_tracker_ops_fragment()])
 
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             missing_target_plan = agent_equipment_config.config_patch_plan(
                 [],
@@ -3313,7 +3314,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
             self.assertNotIn("GH_TOKEN", serialized)
 
     def test_cli_config_patch_refuses_and_redacts_malformed_existing_secret_reference(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -3352,7 +3353,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertNotIn("GH_TOKEN", stdout)
 
     def test_cli_config_patch_validates_projected_source_when_effective_value_is_masked(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             repo = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -3400,7 +3401,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["virtual_post_change_effective_config"]["safety_status"], "usable")
 
     def test_cli_config_patch_validates_missing_required_source_field_when_effective_value_is_masked(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             repo = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -3446,7 +3447,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["virtual_post_change_effective_config"]["safety_status"], "usable")
 
     def test_cli_config_patch_validates_null_required_source_field_when_effective_value_is_masked(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             repo = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -3494,7 +3495,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["virtual_post_change_effective_config"]["safety_status"], "usable")
 
     def test_cli_create_layer_emits_read_only_create_layer_plan(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             destination = root / "agent-equipment.toml"
 
@@ -3535,7 +3536,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         )
 
     def test_cli_create_layer_refuses_existing_destination(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             destination = self.write_layer(root, "agent-equipment.toml", """
                 [agent_equipment_config.layer]
@@ -3567,7 +3568,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["refusal_codes"], ["validation_failed", "source_changed"])
 
     def test_cli_create_layer_validates_new_source_when_effective_value_is_masked(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             user = self.write_layer(root, "user.toml", """
                 [agent_equipment_config.layer]
@@ -3610,7 +3611,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["virtual_post_change_effective_config"]["safety_status"], "usable")
 
     def test_cli_create_layer_validates_missing_required_source_field_when_effective_value_is_masked(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             user = self.write_layer(root, "user.toml", """
                 [agent_equipment_config.layer]
@@ -3650,7 +3651,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["virtual_post_change_effective_config"]["safety_status"], "usable")
 
     def test_cli_create_layer_validates_null_required_source_field_when_effective_value_is_masked(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             user = self.write_layer(root, "user.toml", """
                 [agent_equipment_config.layer]
@@ -3692,7 +3693,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["virtual_post_change_effective_config"]["safety_status"], "usable")
 
     def test_cli_config_apply_writes_reviewed_patch_layer_plan_from_file(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -3759,7 +3760,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertTrue(payload["audit_records"][-1]["project_truth_after_apply"])
 
     def test_cli_config_apply_preserves_array_of_tables_source_shape(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -3832,7 +3833,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertTrue(reparsed["caf\u00e9"])
 
     def test_cli_config_apply_creates_reviewed_layer_plan_from_stdin(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             destination = root / "agent-equipment.toml"
             plan_stdout = agent_equipment_config.run(
@@ -3894,7 +3895,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         ]
         for surface in ("cli", "cli_explicit_fragments", "mcp"):
             for path, value in mutations:
-                with self.subTest(surface=surface, path=path, value=value), tempfile.TemporaryDirectory() as tmpdir:
+                with self.subTest(surface=surface, path=path, value=value), tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
                     destination = Path(tmpdir) / "agent-equipment.toml"
                     plan = agent_equipment_config.create_layer_plan(
                         [],
@@ -3940,7 +3941,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
 
     def test_create_layer_apply_refuses_missing_or_changed_reviewed_change(self):
         for change_mutation in ("empty", "different_value", "missing_payload_field"):
-            with self.subTest(mutation=change_mutation), tempfile.TemporaryDirectory() as tmpdir:
+            with self.subTest(mutation=change_mutation), tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
                 destination = Path(tmpdir) / "agent-equipment.toml"
                 plan = agent_equipment_config.create_layer_plan(
                     [], [agent_equipment_config.issue_tracker_ops_fragment()], destination=destination,
@@ -3972,7 +3973,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         tracker = {"literal.dot": {"enabled": True, "retry_limit": 1, "ratio": 1.0}, "tags": ["café", "quoted\"value"]}
         with mock.patch.dict(agent_equipment_config.MCP_FRAGMENT_BUILDERS, {"other_equipment": lambda: fragment}):
             for infer_fragments in (False, True):
-                with self.subTest(infer_fragments=infer_fragments), tempfile.TemporaryDirectory() as tmpdir:
+                with self.subTest(infer_fragments=infer_fragments), tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
                     destination = Path(tmpdir) / "agent-equipment.toml"
                     plan = agent_equipment_config.create_layer_plan(
                         [], fragments, destination=destination,
@@ -3998,7 +3999,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
                     self.assertEqual(created["agent_equipment_config"]["fragment_versions"]["other_equipment"], 7)
 
     def test_cli_config_apply_refuses_obsolete_authoring_plan_schema_without_writing(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -4038,7 +4039,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertFalse(payload["audit_records"][-1]["write_performed"])
 
     def test_cli_config_apply_refuses_stale_patch_layer_precondition(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -4092,7 +4093,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertFalse(payload["audit_records"][-1]["write_performed"])
 
     def test_cli_config_apply_rechecks_operator_authority(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -4136,7 +4137,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertFalse(payload["applied"])
 
     def test_cli_config_apply_refuses_validation_and_blocks_partial_write(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -4192,7 +4193,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertIn('external_disclosure = "blocked"', current_text)
 
     def test_cli_config_apply_refuses_null_authoring_value_before_render(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -4249,7 +4250,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertIn('external_disclosure = "blocked"', current_text)
 
     def test_cli_config_apply_refuses_semantic_safety_regression(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -4303,7 +4304,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["virtual_post_change_effective_config"]["safety_status"], "unsafe")
 
     def test_cli_config_apply_refuses_secret_boundary_violation(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -4360,7 +4361,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertNotIn("GH_TOKEN", output)
 
     def test_cli_config_apply_refuses_redacted_secret_reference_plan(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -4410,7 +4411,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertNotIn(agent_equipment_config.REDACTED, current_text)
 
     def test_cli_config_apply_refuses_tampered_source_category(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -4463,7 +4464,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertIn('mode = "dry-run"', current_text)
 
     def test_cli_config_apply_refuses_tampered_source_identity_path(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -4517,7 +4518,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertIn('mode = "dry-run"', other_text)
 
     def test_cli_config_apply_refuses_plan_kind_payload_type_mismatch(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -4570,7 +4571,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertIn('mode = "dry-run"', current_text)
 
     def test_cli_config_apply_refuses_invalid_context_layer_for_create(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             invalid_layer = root / "invalid.toml"
             invalid_layer.write_text("not toml", encoding="utf-8")
@@ -4618,7 +4619,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertFalse(destination.exists())
 
     def test_cli_config_apply_refuses_ineligible_source_plan(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             generated = self.write_layer(root, "generated.toml", """
                 [agent_equipment_config.layer]
@@ -4668,7 +4669,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertFalse(payload["applied"])
 
     def test_cli_config_apply_refuses_unsupported_plan_kind(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             plan_path = root / "bad-plan.json"
             plan_path.write_text(
@@ -4747,7 +4748,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["effective_config"]["safety_status"], "usable")
 
     def test_cli_migrate_config_preview_and_apply_map_to_migration_runtime(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             preview_layer = self.write_layer(root, "preview.toml", """
                 [agent_equipment_config.layer]
@@ -4841,13 +4842,14 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertTrue(tools["migrate.config_apply"]["annotations"]["destructiveHint"])
         self.assertEqual(
             tools["migrate.config_apply"]["x-agentworks"]["approval_requirements"],
-            ["per-call apply_authority"],
+            ["explicit operator or host approval before mutation-capable call"],
         )
         self.assertEqual(
             tools["migrate.config_apply"]["x-agentworks"]["auth_source"],
-            "per-call apply_authority",
+            "caller intent marker apply_authority plus operator confirmation",
         )
         self.assertIn("apply_authority", tools["migrate.config_apply"]["inputSchema"]["required"])
+        self.assertIn("caller intent marker", tools["migrate.config_apply"]["inputSchema"]["properties"]["apply_authority"]["description"].lower())
         self.assertTrue(tools["config.propose"]["annotations"]["readOnlyHint"])
         self.assertEqual(tools["config.propose"]["x-agentworks"]["cli_operation"], "config propose")
         self.assertEqual(tools["config.patch"]["x-agentworks"]["read_write_classification"], "read-only policy decision")
@@ -4856,14 +4858,19 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertTrue(tools["config.create_layer"]["annotations"]["readOnlyHint"])
         self.assertFalse(tools["config.apply"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["config.apply"]["annotations"]["destructiveHint"])
-        self.assertEqual(tools["config.apply"]["x-agentworks"]["auth_source"], "per-call apply_authority")
+        self.assertEqual(
+            tools["config.apply"]["x-agentworks"]["auth_source"],
+            "caller intent marker apply_authority plus operator confirmation",
+        )
         self.assertEqual(
             tools["config.apply"]["x-agentworks"]["approval_requirements"],
             ["explicit operator or host approval before mutation-capable call"],
         )
         self.assertEqual(tools["config.apply"]["x-agentworks"]["side_effects"], ["eligible local TOML source rewrite"])
         self.assertEqual(tools["config.apply"]["inputSchema"]["required"], ["plan", "apply_authority"])
-        self.assertNotIn("layer_paths", tools["config.apply"]["inputSchema"]["properties"])
+        self.assertIn("layer_paths", tools["config.apply"]["inputSchema"]["properties"])
+        self.assertNotIn("allowed_root", tools["config.apply"]["inputSchema"]["properties"])
+        self.assertIn("caller intent marker", tools["config.apply"]["inputSchema"]["properties"]["apply_authority"]["description"].lower())
         self.assertIn("plan_schema", tools["config.apply"]["outputSchema"]["properties"]["result"]["properties"])
 
     def test_mcp_config_resolve_returns_structured_read_only_success(self):
@@ -5011,6 +5018,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
                 "layer_paths": ["repo.toml"],
                 "fragments": ["issue_tracker_ops"],
                 "changes": [{"path": "issue_tracker_ops.mode", "value": "execute"}],
+                "allowed_root": "/",
             },
         )
 
@@ -5022,7 +5030,8 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertIn("unknown argument(s) for config.apply", apply_with_authoring_inputs["content"][0]["text"])
         self.assertIn("changes", apply_with_authoring_inputs["content"][0]["text"])
         self.assertIn("fragments", apply_with_authoring_inputs["content"][0]["text"])
-        self.assertIn("layer_paths", apply_with_authoring_inputs["content"][0]["text"])
+        self.assertIn("allowed_root", apply_with_authoring_inputs["content"][0]["text"])
+        self.assertNotIn("layer_paths", apply_with_authoring_inputs["content"][0]["text"])
 
     def test_mcp_validation_error_preserves_structured_output_contract(self):
         result = agent_equipment_config.call_mcp_tool(
@@ -5142,7 +5151,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(result["content"][0]["text"], "config.propose: candidates=1 refusals=0")
 
     def test_mcp_config_patch_returns_read_only_patch_layer_plan(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -5187,7 +5196,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertFalse(payload["audit_preview"]["would_write"])
 
     def test_mcp_config_create_layer_returns_read_only_create_layer_plan(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             destination = root / "agent-equipment.toml"
 
@@ -5224,7 +5233,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertFalse(payload["audit_preview"]["would_write"])
 
     def test_mcp_authoring_plan_generation_reports_refusals_without_writing(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             generated = self.write_layer(root, "generated.toml", """
                 [agent_equipment_config.layer]
@@ -5308,7 +5317,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertNotIn("raw-token", json.dumps(secret_payload))
 
     def test_mcp_config_apply_writes_reviewed_patch_plan_with_explicit_authority(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -5359,7 +5368,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(apply_result["content"][0]["text"], "config.apply: result=applied applied=True refusals=0")
 
     def test_mcp_config_apply_refuses_invalid_authority_and_stale_precondition(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -5421,7 +5430,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertNotIn('mode = "execute"', rewritten_text)
 
     def test_mcp_config_apply_writes_reviewed_create_layer_plan_with_explicit_authority(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             destination = root / "agent-equipment.toml"
 
@@ -5508,7 +5517,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["applications"][0]["decision"], "dry-run")
 
     def test_mcp_migrate_config_apply_requires_per_call_authority(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -5538,7 +5547,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertIn("apply_authority is required for migrate.config_apply", result["content"][0]["text"])
 
     def test_mcp_migrate_config_apply_requires_per_call_authority_even_with_configured_authority(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -5571,7 +5580,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertIn("apply_authority is required for migrate.config_apply", result["content"][0]["text"])
 
     def test_mcp_migrate_config_apply_preserves_runtime_refusal_with_explicit_authority(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "cache.toml", """
                 [agent_equipment_config.layer]
@@ -5604,7 +5613,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(payload["audit_records"][0]["decision"], "refused")
 
     def test_mcp_migrate_config_apply_writes_with_explicit_authority(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -5637,7 +5646,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertNotIn("operation_mode", rewritten_text)
 
     def test_cli_migration_apply_outputs_dry_run_json(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             layer = self.write_layer(root, "repo.toml", """
                 [agent_equipment_config.layer]
@@ -6377,7 +6386,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertFalse(result["enforcement_projection"]["enforced_by_harness"])
 
     def test_issue_tracker_ops_authoring_pressure_scenario_applies_reviewed_live_mutation_config(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir)
             org = self.write_layer(root, "org.toml", """
                 [agent_equipment_config.layer]
@@ -6473,3 +6482,904 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         self.assertEqual(effective["safety_status"], "usable")
         self.assertEqual(effective["enforcement_projection"]["classification"], "advisory")
         self.assertEqual(decision["state"], "allowed")
+
+    def test_write_target_containment_rejects_non_toml_outside_root_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            anchor = base / "workspace"
+            anchor.mkdir()
+            sibling = base / "workspace_evil"
+            sibling.mkdir()
+            outside = base / "outside"
+            outside.mkdir()
+            real_sub = anchor / "real_sub"
+            real_sub.mkdir()
+
+            in_root_file = self.write_layer(
+                anchor,
+                "repo.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [agent_equipment_config.fragment_versions]
+                issue_tracker_ops = 1
+
+                [issue_tracker_ops]
+                operation_mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            outside_file = self.write_layer(
+                outside,
+                "outside.toml",
+                in_root_file.read_text(encoding="utf-8"),
+            )
+            sibling_file = self.write_layer(
+                sibling,
+                "sibling.toml",
+                in_root_file.read_text(encoding="utf-8"),
+            )
+            non_toml_file = self.write_layer(
+                anchor,
+                "repo.json",
+                in_root_file.read_text(encoding="utf-8"),
+            )
+            dot_toml_file = anchor / ".toml"
+            dot_toml_file.write_text(in_root_file.read_text(encoding="utf-8"), encoding="utf-8")
+
+            symlink_target_inside = anchor / "link-inside.toml"
+            symlink_target_inside.symlink_to(in_root_file)
+            symlink_target_outside = anchor / "link-outside.toml"
+            symlink_target_outside.symlink_to(outside_file)
+            dangling_symlink = anchor / "dangling.toml"
+            dangling_symlink.symlink_to(outside / "nonexistent.toml")
+            symlink_parent_inside = anchor / "link_sub_inside"
+            symlink_parent_inside.symlink_to(real_sub, target_is_directory=True)
+            symlink_parent_outside = anchor / "link_sub_outside"
+            symlink_parent_outside.symlink_to(outside, target_is_directory=True)
+
+            bad_targets = [
+                ("non_toml_extension", non_toml_file),
+                ("dotfile_toml", dot_toml_file),
+                ("outside_root", outside_file),
+                ("sibling_prefix", sibling_file),
+                ("dotdot_escape", anchor / "../outside/outside.toml"),
+                ("symlink_target_inside", symlink_target_inside),
+                ("symlink_target_outside", symlink_target_outside),
+                ("dangling_symlink_target", dangling_symlink),
+                ("symlink_parent_inside", symlink_parent_inside / "new.toml"),
+                ("symlink_parent_outside", symlink_parent_outside / "outside.toml"),
+                ("symlink_parent_dotdot", symlink_parent_outside / "../repo.toml"),
+            ]
+
+            fragment = agent_equipment_config.issue_tracker_ops_fragment()
+            with contextlib.chdir(anchor):
+                for label, bad_path in bad_targets:
+                    with self.subTest(surface="create_layer_plan", label=label):
+                        plan = agent_equipment_config.create_layer_plan(
+                            [],
+                            [fragment],
+                            destination=bad_path,
+                            layer_name="repository policy",
+                            source_category="committed durable config",
+                            changes=[
+                                {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                            ],
+                            plan_authority="operator",
+                        )
+                        self.assertIn("ownership_boundary_violation", plan["refusal_codes"])
+                        self.assertIsNone(plan["precondition_fingerprint"])
+
+                        # Even a forged create-layer plan targeting bad_path must be refused at apply time.
+                        forged = dict(plan)
+                        forged["refusal_codes"] = []
+                        forged["validation_result"] = {"passed": True}
+                        forged["precondition_fingerprint"] = "absent"
+                        applied = agent_equipment_config.config_apply_plan(
+                            forged,
+                            [],
+                            [fragment],
+                            apply_authority="operator",
+                        )
+                        self.assertFalse(applied["applied"])
+                        self.assertIn("ownership_boundary_violation", applied["refusal_codes"])
+
+                    with self.subTest(surface="config_patch_plan", label=label):
+                        if bad_path.exists() and bad_path.is_file():
+                            patch_plan = agent_equipment_config.config_patch_plan(
+                                [bad_path],
+                                [fragment],
+                                source_target=bad_path,
+                                changes=[
+                                    {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                    {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                                ],
+                                plan_authority="operator",
+                            )
+                            self.assertIn("ownership_boundary_violation", patch_plan["refusal_codes"])
+
+                            forged_patch = dict(patch_plan)
+                            forged_patch["refusal_codes"] = []
+                            forged_patch["validation_result"] = {"passed": True}
+                            applied_patch = agent_equipment_config.config_apply_plan(
+                                forged_patch,
+                                [],
+                                [fragment],
+                                apply_authority="operator",
+                            )
+                            self.assertFalse(applied_patch["applied"])
+                            self.assertIn("ownership_boundary_violation", applied_patch["refusal_codes"])
+
+                            mig_result = agent_equipment_config.migration_apply(
+                                [bad_path],
+                                [fragment],
+                                apply=True,
+                                apply_authority="operator",
+                            )
+                            self.assertFalse(mig_result["applied"])
+                            self.assertTrue(mig_result["refusals"])
+
+                # Verify none of the outside/dangling targets were mutated or created.
+                self.assertIn("operation_mode", outside_file.read_text(encoding="utf-8"))
+                self.assertIn("operation_mode", sibling_file.read_text(encoding="utf-8"))
+                self.assertFalse((outside / "nonexistent.toml").exists())
+
+                # Explicit CLI --allowed-root anchors writes to the operator-selected root.
+                cli_plan = agent_equipment_config.run(
+                    [
+                        "create-layer",
+                        "--destination",
+                        str(outside / "explicit.toml"),
+                        "--layer-name",
+                        "user/operator local overrides",
+                        "--source-category",
+                        "local-only operator config",
+                        "--issue-tracker-ops",
+                        "--set",
+                        "issue_tracker_ops.mode=dry-run",
+                        "--set",
+                        "issue_tracker_ops.external_disclosure=blocked",
+                        "--plan-authority",
+                        "operator",
+                        "--allowed-root",
+                        str(outside),
+                    ],
+                    stdout_text=True,
+                )
+                cli_apply = json.loads(
+                    agent_equipment_config.run(
+                        [
+                            "config",
+                            "apply",
+                            "--plan",
+                            "-",
+                            "--apply-authority",
+                            "operator",
+                            "--allowed-root",
+                            str(outside),
+                        ],
+                        stdin=io.StringIO(cli_plan),
+                        stdout_text=True,
+                    )
+                )
+                self.assertTrue(cli_apply["applied"])
+                self.assertTrue((outside / "explicit.toml").is_file())
+
+    def test_create_layer_atomic_create_refuses_overwrite_on_race_and_link_fallback(self):
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
+            root = Path(tmpdir)
+            existing = root / "existing.toml"
+            existing.write_text("# original\n", encoding="utf-8")
+
+            with self.assertRaises(FileExistsError):
+                agent_equipment_config.atomic_write_text(existing, "# overwritten\n", create_only=True)
+            self.assertEqual(existing.read_text(encoding="utf-8"), "# original\n")
+
+            dangling = root / "dangling.toml"
+            dangling.symlink_to(root / "target.toml")
+            with self.assertRaises(agent_equipment_config.ConfigError):
+                agent_equipment_config.atomic_write_text(dangling, "# overwritten\n", create_only=True)
+            self.assertFalse((root / "target.toml").exists())
+
+            # Simulate concurrent file creation between fingerprint check and atomic create.
+            raced_dest = root / "raced.toml"
+            plan = agent_equipment_config.create_layer_plan(
+                [],
+                [agent_equipment_config.issue_tracker_ops_fragment()],
+                destination=raced_dest,
+                layer_name="repository policy",
+                source_category="committed durable config",
+                changes=[
+                    {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                    {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                ],
+                plan_authority="operator",
+            )
+            self.assertEqual(plan["refusal_codes"], [])
+            original_atomic_write = agent_equipment_config.atomic_write_text
+
+            def race_before_create(path, text, **kwargs):
+                raced_dest.write_text("# concurrent winner\n", encoding="utf-8")
+                return original_atomic_write(path, text, **kwargs)
+
+            with mock.patch.object(agent_equipment_config, "atomic_write_text", side_effect=race_before_create):
+                raced_result = agent_equipment_config.config_apply_plan(
+                    plan,
+                    [],
+                    [agent_equipment_config.issue_tracker_ops_fragment()],
+                    apply_authority="operator",
+                )
+            self.assertFalse(raced_result["applied"])
+            self.assertEqual(raced_result["result"], "refused")
+            self.assertIn("source_changed", raced_result["refusal_codes"])
+            self.assertEqual(raced_dest.read_text(encoding="utf-8"), "# concurrent winner\n")
+
+            # Verify EOPNOTSUPP fallback uses O_CREAT | O_EXCL | O_NOFOLLOW without overwriting.
+            fallback_dest = root / "fallback.toml"
+            with mock.patch.object(
+                agent_equipment_config.os,
+                "link",
+                side_effect=OSError(errno.EOPNOTSUPP, "hard links unsupported"),
+            ):
+                agent_equipment_config.atomic_write_text(fallback_dest, "# created via O_EXCL\n", create_only=True)
+                self.assertEqual(fallback_dest.read_text(encoding="utf-8"), "# created via O_EXCL\n")
+                with self.assertRaises(FileExistsError):
+                    agent_equipment_config.atomic_write_text(fallback_dest, "# second write\n", create_only=True)
+                self.assertEqual(fallback_dest.read_text(encoding="utf-8"), "# created via O_EXCL\n")
+
+    def test_mcp_config_apply_evaluates_layer_paths_policy_locks_at_apply_time(self):
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
+            root = Path(tmpdir)
+            repo_policy = self.write_layer(
+                root,
+                "repo-policy.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [issue_tracker_ops]
+                mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            operator_local = self.write_layer(
+                root,
+                "operator-local.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "user/operator local overrides"
+                category = "local-only operator config"
+
+                [issue_tracker_ops]
+                mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+
+            # Generate a valid patch plan against operator_local alongside repo_policy before lock is added.
+            patch_res = agent_equipment_config.call_mcp_tool(
+                "config.patch",
+                {
+                    "layer_paths": [str(repo_policy), str(operator_local)],
+                    "source_target": str(operator_local),
+                    "fragments": ["issue_tracker_ops"],
+                    "changes": [
+                        {"path": "issue_tracker_ops.mode", "value": "execute"},
+                        {"path": "issue_tracker_ops.external_disclosure", "value": "allowed"},
+                    ],
+                    "plan_authority": "operator",
+                },
+            )
+            self.assertFalse(patch_res.get("isError", False))
+            patch_plan = patch_res["structuredContent"]["result"]
+            self.assertEqual(patch_plan["refusal_codes"], [])
+
+            # Tighten repo_policy with a non-overridable Policy Authority lock before config.apply runs.
+            repo_policy.write_text(
+                textwrap.dedent(
+                    """
+                    [agent_equipment_config.layer]
+                    name = "repository policy"
+                    category = "committed durable config"
+
+                    [agent_equipment_config.policy.issue_tracker_ops.mode]
+                    non_overridable = true
+                    required_for = "always"
+
+                    [issue_tracker_ops]
+                    mode = "dry-run"
+                    external_disclosure = "blocked"
+                    """
+                ).lstrip(),
+                encoding="utf-8",
+            )
+
+            blocked_patch = agent_equipment_config.call_mcp_tool(
+                "config.apply",
+                {
+                    "plan": patch_plan,
+                    "layer_paths": [str(repo_policy), str(operator_local)],
+                    "apply_authority": "operator",
+                },
+            )
+            self.assertFalse(blocked_patch.get("isError", False))
+            blocked_payload = blocked_patch["structuredContent"]["result"]
+            self.assertFalse(blocked_payload["applied"])
+            self.assertIn("safety_status_blocking", blocked_payload["refusal_codes"])
+            self.assertIn("validation_failed", blocked_payload["refusal_codes"])
+            self.assertIn('mode = "dry-run"', operator_local.read_text(encoding="utf-8"))
+
+            # Also verify create-layer via MCP evaluates Policy Authority locks supplied via layer_paths.
+            repo_policy_optional_lock = self.write_layer(
+                root,
+                "repo-policy-optional-lock.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [agent_equipment_config.policy.issue_tracker_ops.policy_profile_status]
+                non_overridable = true
+                required_for = "always"
+
+                [issue_tracker_ops]
+                mode = "dry-run"
+                external_disclosure = "blocked"
+                policy_profile_status = "authoritative"
+                """,
+            )
+            new_local = root / "new-operator-local.toml"
+            create_res = agent_equipment_config.call_mcp_tool(
+                "config.create_layer",
+                {
+                    "destination": str(new_local),
+                    "layer_name": "user/operator local overrides",
+                    "source_category": "local-only operator config",
+                    "layer_paths": [str(repo_policy_optional_lock)],
+                    "fragments": ["issue_tracker_ops"],
+                    "changes": [
+                        {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                        {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                    ],
+                    "plan_authority": "operator",
+                },
+            )
+            self.assertFalse(create_res.get("isError", False))
+            create_plan = create_res["structuredContent"]["result"]
+            self.assertEqual(create_plan["refusal_codes"], [])
+
+            # Applying with matching layer_paths respects the lock and succeeds.
+            ok_create = agent_equipment_config.call_mcp_tool(
+                "config.apply",
+                {
+                    "plan": create_plan,
+                    "layer_paths": [str(repo_policy_optional_lock)],
+                    "apply_authority": "operator",
+                },
+            )
+            self.assertFalse(ok_create.get("isError", False))
+            self.assertTrue(ok_create["structuredContent"]["result"]["applied"])
+            self.assertTrue(new_local.is_file())
+
+            # Creating a layer that overrides a locked field refuses at config.apply time when layer_paths is supplied.
+            override_dest = root / "override-operator-local.toml"
+            unblocked_create_plan = agent_equipment_config.call_mcp_tool(
+                "config.create_layer",
+                {
+                    "destination": str(override_dest),
+                    "layer_name": "user/operator local overrides",
+                    "source_category": "local-only operator config",
+                    "fragments": ["issue_tracker_ops"],
+                    "changes": [
+                        {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                        {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                        {"path": "issue_tracker_ops.policy_profile_status", "value": "transitional"},
+                    ],
+                    "plan_authority": "operator",
+                },
+            )["structuredContent"]["result"]
+            self.assertEqual(unblocked_create_plan["refusal_codes"], [])
+            blocked_create = agent_equipment_config.call_mcp_tool(
+                "config.apply",
+                {
+                    "plan": unblocked_create_plan,
+                    "layer_paths": [str(repo_policy_optional_lock)],
+                    "apply_authority": "operator",
+                },
+            )
+            self.assertFalse(blocked_create.get("isError", False))
+            self.assertFalse(blocked_create["structuredContent"]["result"]["applied"])
+            self.assertIn("safety_status_blocking", blocked_create["structuredContent"]["result"]["refusal_codes"])
+            self.assertFalse(override_dest.exists())
+
+    def test_write_target_rejects_trailing_slash_dot_and_forbidden_roots(self):
+        tools = {item["name"]: item for item in agent_equipment_config.mcp_tool_definitions()}
+        self.assertIn(
+            "ownership-boundary violation",
+            tools["config.create_layer"]["x-agentworks"]["failure_modes"],
+        )
+
+        fragment = agent_equipment_config.issue_tracker_ops_fragment()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            existing = self.write_layer(
+                root,
+                "repo.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [issue_tracker_ops]
+                mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            stale = self.write_layer(
+                root,
+                "stale.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [agent_equipment_config.fragment_versions]
+                issue_tracker_ops = 1
+
+                [issue_tracker_ops]
+                operation_mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            existing_before = existing.read_text(encoding="utf-8")
+            stale_before = stale.read_text(encoding="utf-8")
+
+            with contextlib.chdir(root):
+                for bad_target in (
+                    "new.toml/",
+                    "new.toml/.",
+                    f"{root / 'new.toml'}/",
+                    f"{root / 'new.toml'}/.",
+                    f"{existing}/",
+                    f"{existing}/.",
+                ):
+                    with self.subTest(bad_target=bad_target):
+                        create_plan = agent_equipment_config.create_layer_plan(
+                            [],
+                            [fragment],
+                            destination=bad_target,
+                            layer_name="repository policy",
+                            source_category="committed durable config",
+                            changes=[
+                                {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                            ],
+                            plan_authority="operator",
+                        )
+                        self.assertIn("ownership_boundary_violation", create_plan["refusal_codes"])
+
+                        patch_plan = agent_equipment_config.config_patch_plan(
+                            [existing],
+                            [fragment],
+                            source_target=bad_target,
+                            changes=[
+                                {"path": "issue_tracker_ops.mode", "value": "execute"},
+                                {"path": "issue_tracker_ops.external_disclosure", "value": "allowed"},
+                            ],
+                            plan_authority="operator",
+                        )
+                        self.assertIn("ownership_boundary_violation", patch_plan["refusal_codes"])
+
+                        forged = dict(create_plan)
+                        forged["refusal_codes"] = []
+                        forged["validation_result"] = {"passed": True}
+                        forged["precondition_fingerprint"] = "absent"
+                        applied = agent_equipment_config.config_apply_plan(
+                            forged,
+                            [],
+                            [fragment],
+                            apply_authority="operator",
+                        )
+                        self.assertFalse(applied["applied"])
+                        self.assertIn("ownership_boundary_violation", applied["refusal_codes"])
+
+                        mcp_create = agent_equipment_config.call_mcp_tool(
+                            "config.create_layer",
+                            {
+                                "destination": bad_target,
+                                "layer_name": "repository policy",
+                                "source_category": "committed durable config",
+                                "fragments": ["issue_tracker_ops"],
+                                "changes": [
+                                    {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                    {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                                ],
+                                "plan_authority": "operator",
+                            },
+                        )
+                        self.assertFalse(mcp_create.get("isError", False))
+                        self.assertIn(
+                            "ownership_boundary_violation",
+                            mcp_create["structuredContent"]["result"]["refusal_codes"],
+                        )
+
+                        mcp_apply = agent_equipment_config.call_mcp_tool(
+                            "config.apply",
+                            {"plan": forged, "apply_authority": "operator"},
+                        )
+                        self.assertFalse(mcp_apply.get("isError", False))
+                        self.assertFalse(mcp_apply["structuredContent"]["result"]["applied"])
+                        self.assertIn(
+                            "ownership_boundary_violation",
+                            mcp_apply["structuredContent"]["result"]["refusal_codes"],
+                        )
+
+                        cli_out = io.StringIO()
+                        cli_code = agent_equipment_config.run(
+                            [
+                                "create-layer",
+                                "--destination",
+                                bad_target,
+                                "--layer-name",
+                                "repository policy",
+                                "--source-category",
+                                "committed durable config",
+                                "--issue-tracker-ops",
+                                "--set",
+                                "issue_tracker_ops.mode=dry-run",
+                                "--set",
+                                "issue_tracker_ops.external_disclosure=blocked",
+                                "--plan-authority",
+                                "operator",
+                            ],
+                            stdout=cli_out,
+                        )
+                        self.assertEqual(cli_code, 1)
+                        self.assertIn("ownership_boundary_violation", json.loads(cli_out.getvalue())["refusal_codes"])
+
+                for bad_mig in (f"{stale}/", f"{stale}/."):
+                    with self.subTest(bad_mig=bad_mig):
+                        mig_res = agent_equipment_config.migration_apply(
+                            [bad_mig],
+                            [fragment],
+                            apply=True,
+                            apply_authority="operator",
+                        )
+                        self.assertFalse(mig_res["applied"])
+                        self.assertEqual(len(mig_res["refusals"]), 1)
+                        self.assertIn("not a directory", mig_res["refusals"][0]["reason"])
+                        mcp_mig = agent_equipment_config.call_mcp_tool(
+                            "migrate.config_apply",
+                            {
+                                "layer_paths": [bad_mig],
+                                "fragments": ["issue_tracker_ops"],
+                                "apply_authority": "operator",
+                            },
+                        )
+                        self.assertFalse(mcp_mig.get("isError", False))
+                        mcp_mig_payload = mcp_mig["structuredContent"]["result"]
+                        self.assertFalse(mcp_mig_payload["applied"])
+                        self.assertEqual(len(mcp_mig_payload["refusals"]), 1)
+                        self.assertIn("not a directory", mcp_mig_payload["refusals"][0]["reason"])
+
+                self.assertEqual(stale.read_text(encoding="utf-8"), stale_before)
+                # Positive control: clean path migrates the v1 stale layer cleanly.
+                ok_mig = agent_equipment_config.migration_apply(
+                    [str(stale)],
+                    [fragment],
+                    apply=True,
+                    apply_authority="operator",
+                )
+                self.assertTrue(ok_mig["applied"])
+                self.assertEqual(ok_mig["refusals"], [])
+                self.assertIn('mode = "dry-run"', stale.read_text(encoding="utf-8"))
+
+                # Verify forbidden_write_roots blocks writes inside a forbidden subtree even inside allowed_root.
+                forbidden_dir = root / "installed-plugin"
+                forbidden_dir.mkdir()
+                forbidden_target = forbidden_dir / "blocked.toml"
+                forbidden_create = agent_equipment_config.create_layer_plan(
+                    [],
+                    [fragment],
+                    destination=forbidden_target,
+                    layer_name="repository policy",
+                    source_category="committed durable config",
+                    changes=[
+                        {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                        {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                    ],
+                    plan_authority="operator",
+                    allowed_root=root,
+                    forbidden_write_roots=[forbidden_dir],
+                )
+                self.assertIn("ownership_boundary_violation", forbidden_create["refusal_codes"])
+                forged_forbidden = dict(forbidden_create)
+                forged_forbidden["refusal_codes"] = []
+                forged_forbidden["validation_result"] = {"passed": True}
+                forged_forbidden["precondition_fingerprint"] = "absent"
+                forbidden_apply = agent_equipment_config.config_apply_plan(
+                    forged_forbidden,
+                    [],
+                    [fragment],
+                    apply_authority="operator",
+                    allowed_root=root,
+                    forbidden_write_roots=[forbidden_dir],
+                )
+                self.assertFalse(forbidden_apply["applied"])
+                self.assertIn("ownership_boundary_violation", forbidden_apply["refusal_codes"])
+                self.assertFalse(forbidden_target.exists())
+
+            self.assertEqual(existing.read_text(encoding="utf-8"), existing_before)
+            self.assertFalse((root / "new.toml").exists())
+
+    def test_forbidden_write_roots_generator_not_exhausted_across_layers_and_apply(self):
+        fragment = agent_equipment_config.issue_tracker_ops_fragment()
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
+            root = Path(tmpdir).resolve()
+            forbidden_dir = root / "installed-plugin"
+            forbidden_dir.mkdir()
+            valid_stale = self.write_layer(
+                root,
+                "valid-stale.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [agent_equipment_config.fragment_versions]
+                issue_tracker_ops = 1
+
+                [issue_tracker_ops]
+                operation_mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            forbidden_stale = self.write_layer(
+                forbidden_dir,
+                "forb-stale.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "user/operator local overrides"
+                category = "local-only operator config"
+
+                [agent_equipment_config.fragment_versions]
+                issue_tracker_ops = 1
+
+                [issue_tracker_ops]
+                operation_mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            valid_before = valid_stale.read_text(encoding="utf-8")
+            forbidden_before = forbidden_stale.read_text(encoding="utf-8")
+
+            mig_res = agent_equipment_config.migration_apply(
+                [valid_stale, forbidden_stale],
+                [fragment],
+                apply=True,
+                apply_authority="operator",
+                allowed_root=root,
+                forbidden_write_roots=(p for p in [forbidden_dir]),
+            )
+            self.assertFalse(mig_res["applied"])
+            self.assertEqual(len(mig_res["refusals"]), 1)
+            self.assertIn("forbidden root", mig_res["refusals"][0]["reason"])
+            self.assertEqual(valid_stale.read_text(encoding="utf-8"), valid_before)
+            self.assertEqual(forbidden_stale.read_text(encoding="utf-8"), forbidden_before)
+
+            # Verify write_authoring_apply_result(validated_root=None) forwards the materialized
+            # forbidden_write_roots to both read_regular_text_no_follow and atomic_write_text.
+            target = self.write_layer(
+                root,
+                "target.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [issue_tracker_ops]
+                mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            original_text = target.read_text(encoding="utf-8")
+            fingerprint = agent_equipment_config.source_fingerprint(original_text)
+            plan = {
+                "schema": agent_equipment_config.AUTHORING_PLAN_SCHEMA,
+                "plan_kind": "patch-layer",
+                "source_target": target.as_posix(),
+                "source_category": "committed durable config",
+            }
+            observed_forbidden: list[tuple[Path, ...]] = []
+            real_validate = agent_equipment_config.validate_write_target
+
+            def spy_validate(path_arg, *, allowed_root=None, forbidden_write_roots=()):
+                materialized = tuple(forbidden_write_roots)
+                observed_forbidden.append(materialized)
+                return real_validate(
+                    path_arg,
+                    allowed_root=allowed_root,
+                    forbidden_write_roots=materialized,
+                )
+
+            with mock.patch.object(agent_equipment_config, "validate_write_target", side_effect=spy_validate):
+                res = agent_equipment_config.write_authoring_apply_result(
+                    plan,
+                    target,
+                    original_text,
+                    authority_evidence={"status": "accepted"},
+                    validation_result={"passed": True},
+                    virtual_effective={},
+                    current_fingerprint=fingerprint,
+                    allowed_root=root,
+                    forbidden_write_roots=(p for p in [forbidden_dir]),
+                    validated_root=None,
+                )
+            self.assertTrue(res["applied"])
+            self.assertEqual(observed_forbidden, [(forbidden_dir,), (forbidden_dir,)])
+
+    def test_cli_rejects_empty_or_whitespace_allowed_root(self):
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
+            root = Path(tmpdir).resolve()
+            dest = root / "blocked.toml"
+            stale = self.write_layer(
+                root,
+                "stale.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [agent_equipment_config.fragment_versions]
+                issue_tracker_ops = 1
+
+                [issue_tracker_ops]
+                operation_mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            stale_before = stale.read_text(encoding="utf-8")
+
+            for bad_root in ("", "   "):
+                with self.subTest(bad_root=bad_root):
+                    create_out = io.StringIO()
+                    create_err = io.StringIO()
+                    code = agent_equipment_config.run(
+                        [
+                            "create-layer",
+                            "--destination",
+                            str(dest),
+                            "--allowed-root",
+                            bad_root,
+                            "--layer-name",
+                            "repository policy",
+                            "--source-category",
+                            "committed durable config",
+                            "--issue-tracker-ops",
+                            "--set",
+                            "issue_tracker_ops.mode=dry-run",
+                            "--set",
+                            "issue_tracker_ops.external_disclosure=blocked",
+                            "--plan-authority",
+                            "operator",
+                        ],
+                        stdout=create_out,
+                        stderr=create_err,
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertIn("--allowed-root must be a non-empty directory path", create_err.getvalue())
+                    self.assertEqual(create_out.getvalue(), "")
+
+                    mig_out = io.StringIO()
+                    mig_err = io.StringIO()
+                    mig_code = agent_equipment_config.run(
+                        [
+                            "migrate",
+                            "config",
+                            "apply",
+                            "--layer",
+                            str(stale),
+                            "--issue-tracker-ops",
+                            "--apply-authority",
+                            "operator",
+                            "--allowed-root",
+                            bad_root,
+                        ],
+                        stdout=mig_out,
+                        stderr=mig_err,
+                    )
+                    self.assertEqual(mig_code, 2)
+                    self.assertIn("--allowed-root must be a non-empty directory path", mig_err.getvalue())
+                    self.assertEqual(mig_out.getvalue(), "")
+
+            self.assertFalse(dest.exists())
+            self.assertEqual(stale.read_text(encoding="utf-8"), stale_before)
+
+    def test_nul_byte_paths_fail_cleanly_without_uncaught_value_error(self):
+        fragment = agent_equipment_config.issue_tracker_ops_fragment()
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
+            root = Path(tmpdir).resolve()
+            valid = self.write_layer(
+                root,
+                "repo.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [issue_tracker_ops]
+                mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            bad = f"{root}/bad\x00.toml"
+
+            with self.assertRaises(agent_equipment_config.ConfigError):
+                agent_equipment_config.read_config_text(bad)
+            with self.assertRaises(agent_equipment_config.ConfigError):
+                agent_equipment_config.load_toml(bad)
+            with self.assertRaises(agent_equipment_config.ConfigError):
+                agent_equipment_config.mcp_path_list({"layer_paths": [bad]}, "layer_paths")
+
+            layers = agent_equipment_config.load_layers([valid])
+            self.assertIsNone(agent_equipment_config.find_layer_by_path(layers, Path(bad)))
+            self.assertFalse(agent_equipment_config.path_matches(valid, Path(bad)))
+
+            patch_plan = agent_equipment_config.config_patch_plan(
+                [valid],
+                [fragment],
+                source_target=bad,
+                changes=[{"path": "issue_tracker_ops.mode", "value": "dry-run"}],
+                plan_authority="operator",
+            )
+            self.assertIn("ownership_boundary_violation", patch_plan["refusal_codes"])
+
+            create_plan = agent_equipment_config.create_layer_plan(
+                [],
+                [fragment],
+                destination=bad,
+                layer_name="repository policy",
+                source_category="committed durable config",
+                changes=[
+                    {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                    {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                ],
+                plan_authority="operator",
+            )
+            self.assertIn("ownership_boundary_violation", create_plan["refusal_codes"])
+
+            forged = dict(create_plan)
+            forged["refusal_codes"] = []
+            forged["validation_result"] = {"passed": True}
+            apply_res = agent_equipment_config.config_apply_plan(
+                forged,
+                [],
+                [fragment],
+                apply_authority="operator",
+            )
+            self.assertFalse(apply_res["applied"])
+            self.assertIn("ownership_boundary_violation", apply_res["refusal_codes"])
+
+            mcp_resolve = agent_equipment_config.call_mcp_tool(
+                "config.resolve",
+                {"layer_paths": [bad], "fragments": ["issue_tracker_ops"]},
+            )
+            self.assertTrue(mcp_resolve["isError"])
+            self.assertIn("NUL byte", mcp_resolve["content"][0]["text"])
+
+            mcp_patch = agent_equipment_config.call_mcp_tool(
+                "config.patch",
+                {
+                    "layer_paths": [str(valid)],
+                    "source_target": bad,
+                    "fragments": ["issue_tracker_ops"],
+                    "changes": [{"path": "issue_tracker_ops.mode", "value": "dry-run"}],
+                    "plan_authority": "operator",
+                },
+            )
+            self.assertFalse(mcp_patch.get("isError", False))
+            self.assertIn("ownership_boundary_violation", mcp_patch["structuredContent"]["result"]["refusal_codes"])

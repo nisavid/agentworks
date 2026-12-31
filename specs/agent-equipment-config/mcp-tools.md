@@ -23,28 +23,47 @@ synchronized `0.2.0` manifests for Codex (`.codex-plugin/plugin.json`,
 `.codex-plugin/mcp.json`, and repo `.agents/plugins/marketplace.json`) and
 Claude Code (`.claude-plugin/plugin.json` and repo
 `.claude-plugin/marketplace.json`), plus documented projections and bundled CLI
-fallback for Antigravity and Pi. Its launcher runs the bundled snapshot
-directly in any consumer workspace without requiring `AGENTWORKS_ROOT`
-(optionally changing directory when `AGENTWORKS_ROOT` or an ancestor matches an
-Agentworks checkout), fails closed if any bundled file or runtime directory is
-missing or symlinked, and executes only installed code with Python `-I -S` and
-a minimal environment. Its `PreToolUse` guard hook (`hooks/hooks.json` and
-`hooks/config_write_guard.py`) matches bare and Claude Code plugin-scoped MCP
-server names to require `apply_authority = "operator"` for `config.apply` and
-`migrate.config_apply`. Refresh the snapshot with
+fallback for Antigravity and Pi. Its launcher captures the caller's initial
+working directory (`initial_cwd`) before any optional `os.chdir`, runs the
+bundled snapshot directly in any consumer workspace without requiring
+`AGENTWORKS_ROOT` (optionally changing directory when `AGENTWORKS_ROOT` or an
+ancestor matches an Agentworks checkout), fails closed if any bundled file or
+runtime directory is missing, symlinked, or contains unexpected entries
+(including `__pycache__` or `.pyc` files), and executes only installed code
+with Python `-I -S -B`, `--allowed-root <initial_cwd>`,
+`--forbid-write-root <installed-plugin-root>`, and a minimal environment. That
+keeps MCP local writes anchored to `initial_cwd` (never re-anchoring writes to
+an optional `AGENTWORKS_ROOT` checkout) and refuses any write targeting inside
+the installed plugin root (`ownership_boundary_violation`). Its `PreToolUse` guard hook (`hooks/hooks.json` for Claude
+Code using `${CLAUDE_PLUGIN_ROOT}`, `.codex-plugin/hooks.json` for Codex using
+`${PLUGIN_ROOT}`, and `hooks/config_write_guard.py`) matches bare and Claude
+Code plugin-scoped MCP server names, denies `config.apply` and
+`migrate.config_apply` calls missing the caller intent marker
+`apply_authority = "operator"` (or malformed/non-UTF-8 input), and returns
+`permissionDecision: "ask"` when it is present so the harness prompts the
+operator for confirmation. Refresh the snapshot with
 `tools/build_agent_equipment_config_plugin.py` when canonical sources change;
-repository validation enforces byte parity and `SERVER_VERSION` AST parity. An
-existing installation changes code only through a plugin update or reinstall.
+repository validation enforces byte parity, clean runtime directories, and
+`SERVER_VERSION` AST parity. For installs that run from a cached plugin copy
+(such as GitHub marketplace installs), an existing installation adopts runtime
+changes only through a plugin update or reinstall; when a marketplace is added
+from a local folder path in Claude Code, Claude Code loads the plugin files in
+place from that checkout at session start.
 
 ### Cross-harness packaging and deferral boundary
 
-- **Account-backed Codex live review:** deferred awaiting regaining ChatGPT
-  access; non-account scratch mechanics and repository integrity checks remain
+- **Account-backed Codex live review:** deferred (tracked in `#229`);
+  non-account scratch mechanics and repository integrity checks remain
   verified.
-- **Live Claude Code verification:** pending independent cross-harness review
-  before merge; `docs/harness-capabilities/vanilla/claude_code.toml` (`2.1.138`,
-  checked `2026-05-10`) is tracked for refresh, and current packaging claims
-  cite official Claude Code plugin, hook, and MCP reference docs directly.
+- **Claude Code verification:** local Claude Code verification passed
+  (`claude plugin validate --strict`, standalone non-Agentworks MCP launch at
+  `0.2.0`, external schema fragment resolution, and `PreToolUse` guard hook).
+  Signed-in model/API tests, GitHub install/update until merged,
+  macOS/Windows/cloud, and Codex account-backed live review (tracked in `#229`)
+  remain untested/deferred. `docs/harness-capabilities/vanilla/claude_code.toml`
+  (`2.1.138`, checked `2026-05-10`) is tracked for refresh, and current
+  packaging claims cite official Claude Code plugin, hook, and MCP reference
+  docs directly.
 - **User-home live installations:** excluded from repository changes and
   require separate operator confirmation.
 - **Antigravity and Pi:** no dedicated Vanilla Harness Capability Profiles
@@ -80,17 +99,22 @@ requires every schema-required argument before invoking runtime behavior.
 Launch the standalone server with:
 
 ```bash
-python3.14 tools/agent_equipment_config_mcp_server.py
+python3.14 tools/agent_equipment_config_mcp_server.py [--allowed-root <dir>] [--forbid-write-root <dir>]
 ```
 
 The server reads newline-delimited JSON-RPC messages from stdin and writes only
 newline-delimited JSON-RPC responses to stdout. It supports MCP protocol
 versions `2025-11-25` and `2025-06-18`, advertises the static tool list, and
 handles `initialize`, `notifications/initialized`, `tools/list`, and
-`tools/call`. Tool-call failures are returned as MCP result objects with
-`isError: true`; malformed JSON-RPC envelopes return JSON-RPC error responses
-such as parse-error or invalid-request codes. Diagnostics must not be written to
-stdout.
+`tools/call`. Optional server-launch flags `--allowed-root <dir>` (defaulting
+to resolved `Path.cwd()`) and repeatable `--forbid-write-root <dir>` anchor
+write-target containment on the host/launcher side and are never exposed in MCP
+tool input schemas. Absolute paths outside the server's anchored write root
+remain supported for read-only MCP calls, while local writes outside that
+anchored root require the bundled CLI with `--allowed-root <dir>`. Tool-call
+failures are returned as MCP result objects with `isError: true`; malformed
+JSON-RPC envelopes return JSON-RPC error responses such as parse-error or
+invalid-request codes. Diagnostics must not be written to stdout.
 
 ## Operation map
 
@@ -128,10 +152,11 @@ Read operations that load Config accept:
 
 Fragment-consuming read, onboarding, migration, proposal, and plan-generation
 tools require at least one of `fragments` or `fragment_paths` (`anyOf`).
-`config.apply` accepts optional `fragment_paths` alongside its required `plan`
-and `apply_authority` inputs so plans touching external namespaces resolve and
-validate their caller-supplied fragment descriptors and fail closed when any
-plan namespace lacks a valid registered fragment.
+`config.apply` accepts optional `layer_paths` and optional `fragment_paths`
+alongside its required `plan` and caller intent marker `apply_authority` inputs
+so plans evaluate Policy Authority locks in other layers at apply time, resolve
+and validate caller-supplied fragment descriptors for external namespaces, and
+fail closed when any plan namespace lacks a valid registered fragment.
 
 `config.diff` accepts typed `before` and `after` JSON objects rather than file
 paths. The CLI fallback remains `config diff --before <file> --after <file>`
@@ -203,12 +228,17 @@ Purpose: apply registered migrations to eligible local TOML sources and return
 applications, refusals, write failures, projected effective Config, and audit
 records.
 
-Classification: local write. Auth source: per-call `apply_authority`. Side
-effects: eligible local TOML source rewrite. Approval requirements: per-call
-`apply_authority = "operator"`.
+Classification: local write. Auth source: caller intent marker
+`apply_authority` plus operator confirmation. Side effects: eligible local TOML
+source rewrite. Approval requirements: explicit operator or host approval
+before the mutation-capable call (`apply_authority = "operator"` is a caller
+intent marker; actual write authorization comes from operator confirmation such
+as the guard hook's `"ask"` prompt or direct CLI operator execution).
 
-Mutation gate: eligible source category, trusted provenance, usable projected
-Config, per-call apply authority, and final source precondition check.
+Mutation gate: eligible source category, trusted provenance, write-target
+containment (`.toml` under the operator-anchored root with no symlink parents
+or target), usable projected Config, caller intent marker `apply_authority`
+with operator confirmation, and final source precondition check.
 
 Failure modes: input validation failure, config parse failure, schema fragment
 validation failure, missing migration apply authority, ineligible source
@@ -580,9 +610,9 @@ no write approval; human or harness review is required before the emitted plan
 is passed to `config.apply`. Failure modes: MCP input validation failure,
 destination already exists, unsupported destination category, unknown fragment,
 schema fragment validation failure, malformed change path, missing plan
-authority, safety status blocking, planned-source validation failure,
-secret-boundary violation, provider mutation attempt, non-deterministic
-duplicate paths, and unsupported source categories.
+authority, ownership-boundary violation, safety status blocking, planned-source
+validation failure, secret-boundary violation, provider mutation attempt,
+non-deterministic duplicate paths, and unsupported source categories.
 
 ### `config.apply`
 
@@ -601,7 +631,15 @@ Input schema:
       "$ref": "#/$defs/authoringPlanArtifact",
       "description": "A reviewed agentworks.config.authoring-plan.v1 artifact."
     },
-    "apply_authority": {"enum": ["operator"]},
+    "apply_authority": {
+      "enum": ["operator"],
+      "description": "Caller intent marker for local Config writes; actual write authorization comes from operator confirmation (such as the guard hook ask prompt) or direct CLI operator execution."
+    },
+    "layer_paths": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Optional explicit authored TOML layer paths evaluated alongside the target so Policy Authority locks in other layers are enforced at apply time."
+    },
     "fragment_paths": {
       "type": "array",
       "items": {"type": "string", "minLength": 1},
@@ -657,16 +695,22 @@ Output schema:
 
 Classification: local write. MCP annotations: `readOnlyHint = false`,
 `destructiveHint = true`, `idempotentHint = false`, `openWorldHint = false`.
-Auth source: per-call `apply_authority = "operator"`. Side effects: atomic
-rewrite or creation of one eligible local TOML source when all gates pass.
-Approval requirements: the MCP tool metadata must require explicit
-operator/harness approval before the call because the call is mutation-capable.
+Auth source: caller intent marker `apply_authority = "operator"` plus operator
+confirmation. Side effects: atomic rewrite or atomic no-replace creation of one
+eligible local `.toml` source when all gates pass.
+Approval requirements: the MCP tool metadata requires explicit
+operator/harness approval before the call because the call is mutation-capable
+(`apply_authority` is a caller intent marker, not standalone operator
+authority; actual write authorization comes from operator confirmation such as
+the guard hook's `"ask"` prompt or direct CLI operator execution).
 Mutation gate: reviewed plan artifact schema, implemented plan kind, eligible
-source category, trusted provenance, source ownership, per-call apply authority,
+source category, trusted provenance, write-target containment (`.toml` under
+the operator-anchored root with no symlink parents or target), source
+ownership, caller intent marker `apply_authority` with operator confirmation,
 matching precondition fingerprint, valid planned source shape, usable virtual
-post-change effective Config for the requested behavior, secret-boundary
-validation, all-or-nothing refusal handling, atomic local write, and mutation
-audit emission.
+post-change effective Config across supplied `layer_paths` for the requested
+behavior, secret-boundary validation, all-or-nothing refusal handling, atomic
+local write (no-replace for `create-layer`), and mutation audit emission.
 
 Failure modes: MCP input validation failure, malformed plan artifact, schema
 fragment validation failure, `unsupported_plan_kind`, missing apply authority,

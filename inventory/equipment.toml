@@ -54,11 +54,11 @@ paths = [
   ".agents/plugins/marketplace.json",
   "plugins/agent-equipment-config/.codex-plugin/plugin.json",
   "plugins/agent-equipment-config/.codex-plugin/mcp.json",
+  "plugins/agent-equipment-config/.codex-plugin/hooks.json",
   "plugins/agent-equipment-config/mcp/agent_equipment_config_launcher.py",
   "plugins/agent-equipment-config/mcp/runtime/tools/__init__.py",
   "plugins/agent-equipment-config/mcp/runtime/tools/agent_equipment_config.py",
   "plugins/agent-equipment-config/mcp/runtime/tools/agent_equipment_config_mcp_server.py",
-  "plugins/agent-equipment-config/hooks/hooks.json",
   "plugins/agent-equipment-config/hooks/config_write_guard.py",
   "plugins/agent-equipment-config/README.md",
 ]
@@ -70,6 +70,7 @@ status = "required"
 paths = [
   ".claude-plugin/marketplace.json",
   "plugins/agent-equipment-config/.claude-plugin/plugin.json",
+  "plugins/agent-equipment-config/hooks/hooks.json",
 ]
 
 [[equipment.components]]

@@ -257,9 +257,12 @@ current MCP layer classifies
 `config.patch`, `config.create_layer`, `onboard.config`, and
 `migrate.config_preview` as read-only or read-only policy decision tools. It
 classifies `config.apply` and `migrate.config_apply` as local writes that
-require per-call `apply_authority = "operator"` for the MCP tool, plus their
-source category, trusted provenance, projected safety, precondition, and audit
-gates. See [`config.apply`](../../specs/agent-equipment-config/mcp-tools.md#configapply),
+require the caller intent marker `apply_authority = "operator"` paired with
+operator confirmation (such as the guard hook's `"ask"` prompt or host approval
+friction), plus write-target containment (`.toml` under the operator-anchored
+root without symlinks), source category, trusted provenance, projected safety
+across supplied `layer_paths`, precondition, and audit gates. See
+[`config.apply`](../../specs/agent-equipment-config/mcp-tools.md#configapply),
 [`migrate.config_apply`](../../specs/agent-equipment-config/mcp-tools.md#migrateconfig_apply)
 and [Migration apply](agent-equipment-config.md#migration-apply) for the full
 contracts. Authoring MCP tools use typed changes for proposal and plan
@@ -289,13 +292,13 @@ harnesses:
   it stays out of Claude Code's root `.mcp.json` auto-discovery slot.
 - **Codex (`.agents/plugins/marketplace.json` +
   `plugins/agent-equipment-config/.codex-plugin/plugin.json` +
-  `.codex-plugin/mcp.json`):** grounded in
+  `.codex-plugin/mcp.json` + `.codex-plugin/hooks.json`):** grounded in
   `docs/harness-capabilities/vanilla/codex.toml` (`0.139.0`). Retains the
   locally verified direct MCP server map, `cwd: "."`,
-  `env_vars: ["AGENTWORKS_ROOT"]`, prompt approval overrides, and
-  `hooks/hooks.json`. Account-backed Codex live review is deferred awaiting
-  regaining ChatGPT access; non-account scratch mechanics and validator checks
-  remain verified.
+  `env_vars: ["AGENTWORKS_ROOT"]`, prompt approval overrides, and Codex-scoped
+  `.codex-plugin/hooks.json` (`${PLUGIN_ROOT}`). Account-backed Codex live
+  review is deferred (tracked in `#229`); non-account scratch mechanics and
+  validator checks remain verified.
 - **Antigravity:** no dedicated Vanilla Harness Capability Profile exists yet
   in `docs/harness-capabilities/vanilla/`. Grounded in
   `skills/agent-equipment-config/SKILL.md`, operator-configured stdio MCP
@@ -318,20 +321,26 @@ harnesses:
 
 The bundled launcher (`mcp/agent_equipment_config_launcher.py`) runs from any
 external consumer workspace without requiring `AGENTWORKS_ROOT` or Agentworks
-checkout markers. When `AGENTWORKS_ROOT` or an ancestor directory matches the
-Agentworks checkout markers (`tools/agent_equipment_config_mcp_server.py`,
-`inventory/equipment.toml`, and `.agents/plugins/marketplace.json`), the
-launcher changes directory to that checkout; otherwise it stays in the caller's
-working directory. Invalid `AGENTWORKS_ROOT` values (such as unexpandable
-`~user` paths) and malformed or non-UTF-8 marketplace files are safely ignored.
-In every case it validates that `mcp/runtime/`, `mcp/runtime/tools/`, and all
-three bundled files exist as regular, symlink-free files under `mcp/`, resolves
-an executable Python interpreter path (failing closed if unavailable), and
-executes only the bundled snapshot with Python `-I -S` and a minimal
-environment (`{}` when `AGENTWORKS_ROOT` is unset; `AGENTWORKS_ROOT` only when
-set). Consumer workspace files and canonical `tools/` checkout files outside
-the plugin bundle never run. Keep behavior in the canonical runtime and server,
-then refresh the plugin snapshot with
+checkout markers. It captures the caller's initial working directory
+(`initial_cwd`) before any optional checkout discovery. When `AGENTWORKS_ROOT`
+or an ancestor directory matches the Agentworks checkout markers
+(`tools/agent_equipment_config_mcp_server.py`, `inventory/equipment.toml`, and
+`.agents/plugins/marketplace.json`), the launcher changes directory to that
+checkout for relative paths; otherwise it stays in the caller's working
+directory. Invalid `AGENTWORKS_ROOT` values (such as unexpandable `~user` paths)
+and malformed or non-UTF-8 marketplace files are safely ignored. In every case
+it validates that `mcp/runtime/` and `mcp/runtime/tools/` contain only the three
+expected regular, symlink-free files under `mcp/` (failing closed on
+`__pycache__`, `.pyc`, or extra entries), resolves an executable Python
+interpreter path (failing closed if unavailable), and executes only the bundled
+snapshot with Python `-I -S -B`, `--allowed-root <initial_cwd>`,
+`--forbid-write-root <installed-plugin-root>`, and a minimal environment (`{}`
+when `AGENTWORKS_ROOT` is unset; `AGENTWORKS_ROOT` only when set). That keeps
+writes anchored to `initial_cwd` (never re-anchoring writes to an optional
+`AGENTWORKS_ROOT` checkout) and forbids writes targeting inside the installed
+plugin root. Consumer workspace files and canonical `tools/` checkout files
+outside the plugin bundle never run. Keep behavior in the canonical runtime and
+server, then refresh the plugin snapshot with
 `python3.14 tools/build_agent_equipment_config_plugin.py`. Repository
 validation checks byte parity and `SERVER_VERSION` AST parity (`0.2.0`). For
 installs that run from a cached copy (such as GitHub marketplace installs),
@@ -373,6 +382,13 @@ to Config:
   unset `AGENTWORKS_ROOT` where applicable) in those cases. Also pass absolute
   paths when a host launches MCP from a plugin cache directory without changing
   `cwd` (such as Codex `.codex-plugin/mcp.json` outside an Agentworks checkout).
+- **Write-target anchoring (MCP vs. CLI):** local write surfaces default to
+  anchoring `.toml` targets under resolved `Path.cwd()` (the plugin launcher
+  passes `--allowed-root <initial_cwd>` and
+  `--forbid-write-root <installed-plugin-root>`) with no symlink parents or
+  targets and no MCP caller override. Absolute paths outside the MCP server's
+  anchored root work for read-only MCP calls, while local writes outside that
+  anchored root require the bundled CLI with `--allowed-root <dir>`.
 - **CLI fallback when MCP is unavailable:** run
   `python3.14 -I -S <installed-plugin-root>/mcp/runtime/tools/agent_equipment_config.py`
   from any external consumer workspace, or

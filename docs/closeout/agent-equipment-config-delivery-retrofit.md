@@ -28,9 +28,10 @@ closeout does not reopen either issue.
   stdio MCP server (`tools/agent_equipment_config_mcp_server.py`,
   `serverInfo.version = "0.2.0"`), cross-harness plugin manifests (Claude Code
   `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`; Codex
-  `.codex-plugin/plugin.json`, `.codex-plugin/mcp.json`, and
-  `.agents/plugins/marketplace.json`; portable root `plugin.json` deferred
-  alongside Codex Agent-Plugins alignment and `#218`), documented Antigravity
+  `.codex-plugin/plugin.json`, `.codex-plugin/mcp.json`,
+  `.codex-plugin/hooks.json`, and `.agents/plugins/marketplace.json`; portable
+  root `plugin.json` deferred alongside Codex Agent-Plugins alignment and
+  `#218`), documented Antigravity
   and Pi projections, and Config routing skill. The plugin packages a runtime
   snapshot and runs from any external consumer workspace without requiring
   `AGENTWORKS_ROOT` (with optional Agentworks checkout discovery). Refresh
@@ -56,7 +57,7 @@ closeout does not reopen either issue.
   consumer repositories after `#223` ships.
 - Follow-up boundaries: #218 tracks external equipment dependency declarations,
   compatibility negotiation, and install/upgrade authority; account-backed
-  Codex live review is deferred awaiting regaining ChatGPT access; live
+  Codex live review is deferred (tracked in `#229`); live
   user-home harness installations require separate operator confirmation.
 - Dependency state: #147 has no live native dependency blockers. #152 and
   #156 are closed evidence slices for delivery retrofit and Codex gear-up
@@ -68,10 +69,13 @@ closeout does not reopen either issue.
 - Projected issue comment or PR summary: Config delivery surfaces (`0.2.0`)
   are stocked with declarative external schema fragments (`#227`), a decoupled
   workspace-aware MCP launcher, and Codex + Claude Code plugin packaging
-  (`#223`), with delivery compliance passed and explicit deferrals recorded for
-  account-backed Codex live review, live Claude Code verification, portable
-  root `plugin.json`, Antigravity/Pi Vanilla profiles, user-home installs, and
-  `#218` dependency authority.
+  (`#223`), with delivery compliance passed, local Claude Code verification
+  passed (`claude plugin validate --strict`, standalone non-Agentworks MCP
+  launch at `0.2.0`, external schema fragment resolution, and `PreToolUse` guard
+  hook), and explicit deferrals recorded for signed-in model/API tests, GitHub
+  install/update until merged, macOS/Windows/cloud, account-backed Codex live
+  review (tracked in `#229`), portable root `plugin.json`, Antigravity/Pi
+  Vanilla profiles, user-home installs, and `#218` dependency authority.
 
 Issue comments and PR text summarize this closeout record. They are not the
 delivery authority.
@@ -129,15 +133,15 @@ delivery authority.
 
 - Runtime snapshot parity: `python3.14 tools/build_agent_equipment_config_plugin.py --check` passed (exit 0).
 - Harness capability profiles: `python3.14 tools/harness_capability_profiles.py validate --json` passed (20/20 checks ok, exit 0).
-- Full unit suite: `python3.14 -m unittest` passed with 912 tests (exit 0).
-- Final closeout validation: `python3.14 tools/validate_agentworks_integrity.py --final-closeout` passed with 0 failed and 460 passed (exit 0).
+- Full unit suite: `python3.14 -m unittest` passed with 927 tests (exit 0).
+- Final closeout validation: `python3.14 tools/validate_agentworks_integrity.py --final-closeout` passed with 0 failed and 461 passed (exit 0).
 - Security closeout evidence: narrower security analysis recorded in
   [`docs/closeout/agent-equipment-config-codex-plugin-security.md`](agent-equipment-config-codex-plugin-security.md)
   (full-AST closed-world launcher/guard validation, `SERVER_VERSION` AST parity,
   closed-world manifest allowlists, forbidden root `.mcp.json`/`plugin.json`
   guards, symlink-escape and hostile-consumer-shadow subprocess tests, and
   plugin-scoped Claude Code `PreToolUse` guard coverage) while account-backed
-  Codex Security scanning is deferred awaiting regaining ChatGPT access.
+  Codex Security scanning is deferred (tracked in `#229`).
 - Documentation closeout evidence: updated `README.md`, `docs/README.md`,
   `docs/equipment/inventory.md`, `docs/equipment/agent-equipment-config.md`,
   `docs/equipment/agent-equipment-config-integration.md`,
@@ -148,14 +152,17 @@ delivery authority.
   `plugins/agent-equipment-config/skills/agent-equipment-config/SKILL.md` for
   cross-harness packaging, explicit deferrals, and accurate provenance.
 - Diff hygiene: `git diff --check` passed (exit 0).
-- Deferrals: account-backed Codex live review is deferred awaiting regaining
-  ChatGPT access; live Claude Code cross-harness review is tracked before
-  merge (and `claude_code.toml` refresh is tracked for follow-up); portable
-  root `plugin.json` is deferred alongside Codex Agent-Plugins alignment and
-  `#218`; Antigravity and Pi lack dedicated Vanilla Harness Capability
-  Profiles; user-home live harness installations require separate operator
-  confirmation; external dependency declaration and upgrade authority belong to
-  `#218`.
+- Local Claude Code verification: passed (`claude plugin validate --strict`,
+  standalone non-Agentworks MCP launch at `0.2.0`, external schema fragment
+  resolution, and `PreToolUse` guard hook).
+- Deferrals: signed-in model/API tests, GitHub install/update until merged,
+  macOS/Windows/cloud, and account-backed Codex live review (tracked in `#229`)
+  remain untested/deferred; `claude_code.toml` refresh is tracked for
+  follow-up; portable root `plugin.json` is deferred alongside Codex
+  Agent-Plugins alignment and `#218`; Antigravity and Pi lack dedicated Vanilla
+  Harness Capability Profiles; user-home live harness installations require
+  separate operator confirmation; external dependency declaration and upgrade
+  authority belong to `#218`.
 
 This record is durable project evidence. Raw local command logs and temporary
 review scratch files are instance-scoped evidence and belong in PR summaries

@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__(plugin[-_]agent[-_]equipment[-_]config[-_])?agent[-_]equipment[-_]config__(config[._]apply|migrate[._]config[._]apply)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3.14 -I -S \"${PLUGIN_ROOT}/hooks/config_write_guard.py\"",
+            "statusMessage": "Checking Agent Equipment Config local-write authority"
+          }
+        ]
+      }
+    ]
+  }
+}
