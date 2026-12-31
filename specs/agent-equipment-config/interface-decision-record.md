@@ -43,8 +43,10 @@ consumer action decisions, onboarding-plan load-contract proposals, and
 projection classification. It also emits read-only `config propose`,
 `config patch`, and `create-layer` artifacts for target-agnostic proposals,
 selected-source patch plans, and new-layer plans, then applies reviewed
-`patch-layer` and `create-layer` artifacts through `config apply`. Harness
-adapters, arbitrary CLI fragment registration, blocking enforcement, and
+`patch-layer` and `create-layer` artifacts through `config apply`. Declarative
+external schema fragments (`agentworks.config.schema-fragment.v1`) are
+registered explicitly via `--schema-fragment` (CLI) and `fragment_paths` (MCP)
+without executing external code. Harness adapters, blocking enforcement, and
 general edit surfaces beyond reviewed plan artifacts remain separate work.
 
 The consumption contract keeps the final action decision with the consuming

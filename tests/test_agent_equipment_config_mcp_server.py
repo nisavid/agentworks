@@ -318,3 +318,166 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
         self.assertEqual(response["id"], 1)
         self.assertEqual(response["error"]["code"], -32603)
         self.assertEqual(response["error"]["message"], "internal error while listing Config tools")
+
+    def test_server_lists_and_resolves_external_schema_fragment_over_stdio(self):
+        fixture_dir = ROOT / "tests" / "fixtures" / "agent_equipment_config"
+        fragment_path = fixture_dir / "rolecasting.fragment.json"
+        repo_policy = fixture_dir / "rolecasting-repo-policy.toml"
+        operator_local = fixture_dir / "rolecasting-operator-local.toml"
+
+        responses, stderr, returncode = self.run_server(
+            [
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "config.resolve",
+                        "arguments": {
+                            "layer_paths": [str(repo_policy), str(operator_local)],
+                            "fragment_paths": [str(fragment_path)],
+                            "requested_behavior": "mutation",
+                        },
+                    },
+                },
+            ]
+        )
+
+        self.assertEqual(returncode, 0, stderr)
+        self.assertEqual(stderr, "")
+        tools = {tool["name"]: tool for tool in responses[0]["result"]["tools"]}
+        self.assertIn("fragment_paths", tools["config.resolve"]["inputSchema"]["properties"])
+        self.assertIn("fragment_paths", tools["config.apply"]["inputSchema"]["properties"])
+
+        resolve_result = responses[1]["result"]
+        self.assertNotIn("isError", resolve_result)
+        payload = resolve_result["structuredContent"]["result"]
+        self.assertEqual(payload["safety_status"], "usable")
+        self.assertEqual(payload["effective"]["rolecasting"]["writer_routing"]["value"], "single-writer")
+        self.assertEqual(payload["effective"]["rolecasting"]["default_model_tier"]["value"], "deep")
+        self.assertEqual(payload["effective"]["rolecasting"]["provider_api_key"]["secret_reference"]["name"], "<redacted>")
+
+    def test_server_applies_external_schema_fragment_plan_over_stdio(self):
+        fixture_dir = ROOT / "tests" / "fixtures" / "agent_equipment_config"
+        fragment_path = fixture_dir / "rolecasting.fragment.json"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            destination = Path(tmpdir) / "operator-local.toml"
+            responses, stderr, returncode = self.run_server(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.create_layer",
+                            "arguments": {
+                                "destination": str(destination),
+                                "layer_name": "user/operator local overrides",
+                                "source_category": "local-only operator config",
+                                "fragment_paths": [str(fragment_path)],
+                                "changes": [
+                                    {"path": "rolecasting.writer_routing", "value": "single-writer"},
+                                    {"path": "rolecasting.default_model_tier", "value": "reasoning"},
+                                    {"path": "rolecasting.reasoning_effort", "value": "medium"},
+                                ],
+                                "plan_authority": "operator",
+                            },
+                        },
+                    }
+                ]
+            )
+            self.assertEqual(returncode, 0, stderr)
+            self.assertEqual(stderr, "")
+            plan = responses[0]["result"]["structuredContent"]["result"]
+            self.assertEqual(plan["refusal_codes"], [])
+
+            apply_responses, apply_stderr, apply_code = self.run_server(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.apply",
+                            "arguments": {
+                                "plan": plan,
+                                "apply_authority": "operator",
+                                "fragment_paths": [str(fragment_path)],
+                            },
+                        },
+                    }
+                ]
+            )
+            self.assertEqual(apply_code, 0, apply_stderr)
+            self.assertEqual(apply_stderr, "")
+            apply_result = apply_responses[0]["result"]
+            self.assertNotIn("isError", apply_result)
+            self.assertTrue(apply_result["structuredContent"]["result"]["applied"])
+            self.assertTrue(destination.exists())
+
+    def test_server_survives_oversized_hex_toml_schema_fragment(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            huge_hex_default = root / "huge_hex_default.toml"
+            huge_hex_default.write_text(
+                textwrap.dedent(
+                    f"""
+                    schema_version = "agentworks.config.schema-fragment.v1"
+                    namespace = "huge_hex_stdio"
+                    version = 1
+
+                    [fields.limit]
+                    type = "integer"
+                    default = 0x{"f" * 4000}
+                    """
+                ).lstrip(),
+                encoding="utf-8",
+            )
+            huge_hex_version = root / "huge_hex_version.toml"
+            huge_hex_version.write_text(
+                textwrap.dedent(
+                    f"""
+                    schema_version = "agentworks.config.schema-fragment.v1"
+                    namespace = "huge_hex_ver_stdio"
+                    version = 0x{"f" * 4000}
+
+                    [fields.mode]
+                    type = "string"
+                    """
+                ).lstrip(),
+                encoding="utf-8",
+            )
+
+            responses, stderr, returncode = self.run_server(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.resolve",
+                            "arguments": {"fragment_paths": [str(huge_hex_default)]},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.resolve",
+                            "arguments": {"fragment_paths": [str(huge_hex_version)]},
+                        },
+                    },
+                    {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
+                ]
+            )
+
+        self.assertEqual(returncode, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertEqual(len(responses), 3)
+        for idx in (0, 1):
+            result = responses[idx]["result"]
+            self.assertTrue(result["isError"])
+            self.assertIn("schema fragment validation failed: invalid schema fragment", result["content"][0]["text"])
+        self.assertIn("tools", responses[2]["result"])

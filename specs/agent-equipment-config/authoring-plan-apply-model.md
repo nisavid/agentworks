@@ -142,7 +142,10 @@ versions. Apply reconstructs that document and requires the supplied
 metadata. Undeclared fields or extra authority, policy, or other metadata fail
 validation. Validation and the atomic write use the reconstructed document.
 When fragments are inferred, declared fragment-version namespace keys select
-registered schemas; version values always come from those schemas.
+registered built-in schemas; external namespaces require caller-supplied
+declarative fragment descriptors (`--schema-fragment` / `fragment_paths`), and
+apply fails closed if any namespace in the plan lacks a valid registered
+fragment. Version values always come from those schemas.
 
 The first model does not define multi-source partial success. A later
 implementation issue may define multi-source plans only if it preserves

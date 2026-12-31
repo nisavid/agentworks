@@ -1,0 +1,81 @@
+schema_version = "agentworks.config.schema-fragment.v1"
+namespace = "real_skills_unleashed"
+version = 2
+description = "Operator tracker-preflight and workflow preferences for Real Skills [Unleashed] consumers."
+
+[fields.tracker_preflight]
+type = "string"
+required = true
+enum = ["required", "advisory", "disabled"]
+description = "Tracker preflight posture before mutating workflow actions."
+
+[fields.workflow_mode]
+type = "string"
+required = true
+enum = ["dry-run", "interactive", "autonomous"]
+description = "Execution posture for Real Skills [Unleashed] workflows."
+
+[fields.confirm_external_writes]
+type = "boolean"
+required = false
+default = true
+description = "Require explicit confirmation before external tracker or repository mutations."
+
+[fields.batch_limit]
+type = "integer"
+required = false
+default = 10
+description = "Maximum batch size per workflow iteration."
+
+[fields.risk_threshold]
+type = "number"
+required = false
+default = 0.5
+description = "Normalized risk threshold for advisory escalation."
+
+[fields.preferred_tracker]
+type = "string"
+required = false
+enum = ["github", "linear", "local"]
+description = "Operator preferred issue tracker surface."
+
+[fields.tracker_handle]
+type = "object"
+required = false
+secret_reference = true
+description = "Provider-owned secret reference for authenticated tracker preflight."
+
+[fields.triage_tags]
+type = "array"
+required = false
+description = "Optional operator triage tag defaults."
+
+[fields.preflight_mode]
+type = "string"
+required = false
+deprecated = true
+replacement = "tracker_preflight"
+description = "Deprecated v1 field replaced by tracker_preflight."
+
+[[migrations]]
+from_version = 1
+field_renames = { preflight_mode = "tracker_preflight" }
+note = "Rename preflight_mode to tracker_preflight and update Real Skills [Unleashed] fragment version."
+
+[[semantic_rules]]
+id = "autonomous-mutation-requires-preflight-and-handle"
+kind = "require_when"
+requested_behaviors = ["mutation"]
+when = { workflow_mode = "autonomous" }
+require_fields = ["tracker_handle"]
+require_values = { tracker_preflight = "required", confirm_external_writes = true }
+path = "tracker_preflight"
+message = "autonomous mutation requires tracker_preflight = 'required', confirm_external_writes = true, and tracker_handle"
+
+[[semantic_rules]]
+id = "mutation-forbids-disabled-preflight"
+kind = "forbid_when"
+requested_behaviors = ["mutation"]
+when = { tracker_preflight = "disabled", workflow_mode = { in = ["interactive", "autonomous"] } }
+path = "tracker_preflight"
+message = "interactive or autonomous mutation forbids disabled tracker_preflight"

@@ -68,7 +68,11 @@ for the authoritative MCP-to-CLI map.
 
 Start with the equipment's plain session handoff. Keep that shape useful when
 shared Config is absent, then register the same shape as a namespaced schema
-fragment when shared Config is available.
+fragment when shared Config is available. External equipment can publish a
+pure declarative `agentworks.config.schema-fragment.v1` descriptor (`.json` or
+`.toml` regular file) and pass it explicitly via `--schema-fragment <path>`,
+MCP `fragment_paths`, or `tools.agent_equipment_config.load_schema_fragment()`
+without shipping executable code into Config.
 
 A Config-aware equipment integration should:
 
@@ -201,7 +205,10 @@ reviewed plan contract:
 2. Run `config patch` for an existing eligible layer, or `create-layer` for a
    new eligible layer, and review the JSON artifact.
 3. Run `config apply --plan PATH --apply-authority operator`, or pass the
-   reviewed artifact on stdin with `--plan -`.
+   reviewed artifact on stdin with `--plan -`. When the plan touches external
+   namespaces, pass each matching declarative fragment descriptor via
+   `--schema-fragment <path>` (or MCP `fragment_paths`); apply fails closed if
+   any plan namespace lacks a valid registered fragment.
 
 The only eligible non-migration authoring targets are `committed durable
 config` and `local-only operator config`. A committed target becomes project

@@ -1,0 +1,21 @@
+[agent_equipment_config.layer]
+name = "repository policy"
+category = "committed durable config"
+trusted = true
+
+[agent_equipment_config.fragment_versions]
+rolecasting = 2
+
+[agent_equipment_config.authority]
+rolecasting_writer_routing = "usable"
+
+[agent_equipment_config.policy.rolecasting.writer_routing]
+non_overridable = true
+authority = "rolecasting_writer_routing"
+required_for = "mutation"
+
+[rolecasting]
+writer_routing = "single-writer"
+default_model_tier = "reasoning"
+reasoning_effort = "medium"
+require_explicit_handoff = true

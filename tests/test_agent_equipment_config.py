@@ -72,12 +72,12 @@ class AgentEquipmentConfigTests(unittest.TestCase):
 
         advisory_result = agent_equipment_config.effective_config(
             [example],
-            [self.issue_ops_fragment()],
+            [agent_equipment_config.issue_tracker_ops_fragment()],
             requested_behavior="advisory",
         )
         mutation_result = agent_equipment_config.effective_config(
             [example],
-            [self.issue_ops_fragment()],
+            [agent_equipment_config.issue_tracker_ops_fragment()],
             requested_behavior="mutation",
         )
 

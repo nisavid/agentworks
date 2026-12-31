@@ -1,0 +1,4 @@
+[real_skills_unleashed]
+tracker_preflight = "required"
+workflow_mode = "dry-run"
+preferred_tracker = "local"

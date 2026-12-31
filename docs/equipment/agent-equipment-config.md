@@ -102,15 +102,40 @@ discovers paths, selects the intended sources, orders same-precedence inputs,
 registers schema fragments, and invokes the runtime.
 
 Python callers import `tools.agent_equipment_config` and pass `Path` values plus
-`SchemaFragment` objects to `effective_config`, `config_onboarding_plan`, or
-`migration_apply`. Config-aware consumers can call `evaluate_consumer_config`
-to load effective Config through the same explicit-load contract and receive a
-consumer action decision, or call `consumer_action_decision` when they already
-have effective-config output. CLI callers pass layer paths with `--layer`,
-session handoff paths with `--plain-handoff`, and supported schema fragments
-through explicit fragment flags. The current CLI exposes `--issue-tracker-ops`
-as the bundled fragment flag; arbitrary schema-fragment CLI registration belongs
-to a later CLI surface.
+`SchemaFragment` objects (or declarative fragments loaded with
+`load_schema_fragment` / `load_schema_fragments`) to `effective_config`,
+`config_onboarding_plan`, or `migration_apply`. Config-aware consumers can call
+`evaluate_consumer_config` to load effective Config through the same
+explicit-load contract and receive a consumer action decision, or call
+`consumer_action_decision` when they already have effective-config output. CLI
+callers pass layer paths with `--layer`, session handoff paths with
+`--plain-handoff`, built-in fragments with `--issue-tracker-ops`, and
+repeatable external declarative schema fragments with
+`--schema-fragment <path>`. MCP callers pass built-in `fragments` and/or
+explicit `fragment_paths`.
+
+Declarative external schema fragments use schema version
+`agentworks.config.schema-fragment.v1` in `.json` or `.toml` regular files:
+
+- `schema_version`: must equal `"agentworks.config.schema-fragment.v1"`;
+- `namespace`: lowercase identifier (`^[a-z][a-z0-9_]{0,63}$`), never reserved
+  `agent_equipment_config` and never colliding with built-in
+  `issue_tracker_ops` or another registered fragment;
+- `version`: positive integer;
+- `fields`: typed field definitions (`string`, `integer`, `number`, `boolean`,
+  `object`, `array`) with optional `required`, `default`, `enum`, `deprecated`,
+  `replacement`, `description`, and `secret_reference` metadata;
+- `migrations` (optional): `from_version`, `field_renames`, and `note` records;
+- `semantic_rules` (optional): bounded declarative rules (`require_when`,
+  `allowed_combinations`, `mutually_exclusive`, `forbid_when`) scoped by
+  optional `requested_behaviors` (`advisory` / `mutation`).
+
+The loader enforces closed-world keys, rejects symlinks, non-regular files,
+oversized descriptors, duplicate JSON keys, and embedded direct secrets, and
+never executes external code. For `config apply` and `config.apply`, callers
+must pass every external fragment descriptor referenced by the plan via
+`--schema-fragment` or `fragment_paths`; missing or mismatched namespaces fail
+closed without writing.
 
 Every authored TOML layer passed through `--layer` must declare `name` and
 `category`:
@@ -267,11 +292,13 @@ refusal of secret values, provider credential material, provider mutation, and
 unsupported source categories.
 
 MCP callers pass explicit `layer_paths`, optional `plain_handoff_paths`,
-registered `fragments`, and the requested behavior. `config.diff` accepts
-typed `before` and `after` effective-config objects. `migrate.config_apply`
-uses the migration apply gates for eligible source category, trusted
-provenance, usable projected Config, final source precondition checking, and
-audit output. The MCP tool also requires per-call
+built-in `fragments` and/or declarative external `fragment_paths`, and the
+requested behavior. `config.apply` accepts optional `fragment_paths` alongside
+`plan` and `apply_authority` to validate external namespaces in reviewed plans.
+`config.diff` accepts typed `before` and `after` effective-config objects.
+`migrate.config_apply` uses the migration apply gates for eligible source
+category, trusted provenance, usable projected Config, final source precondition
+checking, and audit output. The MCP tool also requires per-call
 `apply_authority = "operator"`. See [Migration apply](#migration-apply) for
 detailed gate definitions and satisfaction criteria for `migrate.config_apply`;
 `config.diff` remains a read-only comparison of supplied effective-config

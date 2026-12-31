@@ -86,11 +86,19 @@ Read operations that load Config accept:
 - `layer_paths`: explicit authored TOML layer paths;
 - `plain_handoff_paths`: explicit plain handoff TOML paths promoted as session
   overrides;
-- `fragments`: schema fragments to register before validation;
+- `fragments`: built-in schema fragment names to register before validation
+  (currently `issue_tracker_ops`);
+- `fragment_paths`: explicit declarative schema fragment descriptor file paths
+  (`.json` or `.toml`, schema `agentworks.config.schema-fragment.v1`) to
+  register before validation without executing external code;
 - `requested_behavior`: `advisory` or `mutation`.
 
-The current fragment registry exposes `issue_tracker_ops`. Arbitrary fragment
-registration belongs to a later integration surface.
+Fragment-consuming read, onboarding, migration, proposal, and plan-generation
+tools require at least one of `fragments` or `fragment_paths` (`anyOf`).
+`config.apply` accepts optional `fragment_paths` alongside its required `plan`
+and `apply_authority` inputs so plans touching external namespaces resolve and
+validate their caller-supplied fragment descriptors and fail closed when any
+plan namespace lacks a valid registered fragment.
 
 `config.diff` accepts typed `before` and `after` JSON objects rather than file
 paths. The CLI fallback remains `config diff --before <file> --after <file>`
@@ -107,8 +115,9 @@ projection.
 Classification: read-only. Auth source: none. Side effects: none. Approval
 requirements: none.
 
-Failure modes: input validation failure, config parse failure, schema conflict,
-policy diagnostic, secret boundary violation.
+Failure modes: input validation failure, config parse failure, schema fragment
+validation failure, schema conflict, policy diagnostic, secret boundary
+violation.
 
 ### `config.validate`
 
@@ -119,8 +128,9 @@ readiness, fragment readiness, diagnostics, and enforcement projection.
 Classification: read-only. Auth source: none. Side effects: none. Approval
 requirements: none.
 
-Failure modes: input validation failure, config parse failure, blocking
-validation, policy diagnostic, secret boundary violation.
+Failure modes: input validation failure, config parse failure, schema fragment
+validation failure, blocking validation, policy diagnostic, secret boundary
+violation.
 
 ### `config.diff`
 
@@ -140,8 +150,8 @@ Config onboarding.
 Classification: read-only. Auth source: none. Side effects: none. Approval
 requirements: none.
 
-Failure modes: input validation failure, config parse failure, unknown revise
-section, policy diagnostic.
+Failure modes: input validation failure, config parse failure, schema fragment
+validation failure, unknown revise section, policy diagnostic.
 
 ### `migrate.config_preview`
 
@@ -151,8 +161,8 @@ and audit records without rewriting sources.
 Classification: read-only. Auth source: none. Side effects: none. Approval
 requirements: none.
 
-Failure modes: input validation failure, config parse failure, migration
-refusal, policy diagnostic.
+Failure modes: input validation failure, config parse failure, schema fragment
+validation failure, migration refusal, policy diagnostic.
 
 ### `migrate.config_apply`
 
@@ -167,9 +177,9 @@ effects: eligible local TOML source rewrite. Approval requirements: per-call
 Mutation gate: eligible source category, trusted provenance, usable projected
 Config, per-call apply authority, and final source precondition check.
 
-Failure modes: input validation failure, config parse failure, missing
-migration apply authority, ineligible source refusal, source precondition
-failure, partial local write failure.
+Failure modes: input validation failure, config parse failure, schema fragment
+validation failure, missing migration apply authority, ineligible source
+refusal, source precondition failure, partial local write failure.
 
 Rollback: restore the source file from version control or the recorded diff.
 
@@ -228,11 +238,13 @@ secret values, secret-reference objects with embedded value payloads, and
 nested provider-metadata edits refuse through stable refusal codes instead of
 being normalized into a write.
 
-Authoring inputs that load Config accept explicit `layer_paths` and
-`fragments`. The current fragment registry exposes `issue_tracker_ops`; later
-registries may add fragment names without changing the authoring control
-contract. Plain handoffs remain session overrides and are not eligible write
-targets.
+Authoring inputs that load Config accept explicit `layer_paths` alongside
+built-in `fragments` and/or declarative external `fragment_paths`
+(`agentworks.config.schema-fragment.v1` JSON or TOML regular files). Built-in
+fragment names currently expose `issue_tracker_ops`; external `fragment_paths`
+register additional namespaces under closed-world validation without executing
+code or allowing built-in or reserved namespace collisions. Plain handoffs
+remain session overrides and are not eligible write targets.
 
 ### Shared authoring output shapes
 
@@ -316,11 +328,21 @@ Input schema:
 ```json
 {
   "type": "object",
-  "required": ["fragments", "changes"],
+  "required": ["changes"],
+  "anyOf": [
+    {"required": ["fragments"]},
+    {"required": ["fragment_paths"]}
+  ],
   "properties": {
     "fragments": {
       "type": "array",
       "items": {"type": "string"},
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "fragment_paths": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
       "minItems": 1,
       "uniqueItems": true
     },
@@ -374,10 +396,10 @@ Classification: read-only. MCP annotations: `readOnlyHint = true`,
 `openWorldHint = false`. Destructive and idempotent hints are unnecessary for
 this read-only tool.
 Auth source: none. Side effects: none. Approval requirements: none. Failure
-modes: MCP input validation failure, unknown fragment, malformed change path,
-unknown schema namespace or field, invalid value, non-deterministic duplicate
-paths, direct secret value, provider credential material, or provider mutation
-attempt.
+modes: MCP input validation failure, unknown fragment, schema fragment
+validation failure, malformed change path, unknown schema namespace or field,
+invalid value, non-deterministic duplicate paths, direct secret value,
+provider credential material, or provider mutation attempt.
 
 ### `config.patch`
 
@@ -392,10 +414,20 @@ Input schema:
 ```json
 {
   "type": "object",
-  "required": ["layer_paths", "fragments", "source_target", "changes"],
+  "required": ["layer_paths", "source_target", "changes"],
+  "anyOf": [
+    {"required": ["fragments"]},
+    {"required": ["fragment_paths"]}
+  ],
   "properties": {
     "layer_paths": {"type": "array", "items": {"type": "string"}, "minItems": 1},
-    "fragments": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    "fragments": {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true},
+    "fragment_paths": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "minItems": 1,
+      "uniqueItems": true
+    },
     "source_target": {"type": "string"},
     "changes": {
       "type": "array",
@@ -434,11 +466,12 @@ hints are unnecessary for this read-only tool. Auth source: optional per-call
 evidence in the supplied layers. Side effects: local source reads only.
 Approval requirements: no write approval; human or harness review is required
 before the emitted plan is passed to `config.apply`. Failure modes: MCP input
-validation failure, config parse failure, unknown fragment, target not present
-in explicit `layer_paths`, ineligible source category, untrusted source,
-missing plan authority, safety status blocking, planned-source validation
-failure, secret-boundary violation, ownership-boundary violation,
-non-deterministic duplicate paths, and unsupported source categories.
+validation failure, config parse failure, unknown fragment, schema fragment
+validation failure, target not present in explicit `layer_paths`, ineligible
+source category, untrusted source, missing plan authority, safety status
+blocking, planned-source validation failure, secret-boundary violation,
+ownership-boundary violation, non-deterministic duplicate paths, and
+unsupported source categories.
 
 ### `config.create_layer`
 
@@ -453,12 +486,22 @@ Input schema:
 ```json
 {
   "type": "object",
-  "required": ["destination", "layer_name", "source_category", "fragments", "changes"],
+  "required": ["destination", "layer_name", "source_category", "changes"],
+  "anyOf": [
+    {"required": ["fragments"]},
+    {"required": ["fragment_paths"]}
+  ],
   "properties": {
     "destination": {"type": "string"},
     "layer_name": {"type": "string"},
     "source_category": {"enum": ["committed durable config", "local-only operator config"]},
-    "fragments": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    "fragments": {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true},
+    "fragment_paths": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "minItems": 1,
+      "uniqueItems": true
+    },
     "changes": {
       "type": "array",
       "items": {"$ref": "#/$defs/authoringChange"},
@@ -503,9 +546,10 @@ existence check and optional explicit layer reads only. Approval requirements:
 no write approval; human or harness review is required before the emitted plan
 is passed to `config.apply`. Failure modes: MCP input validation failure,
 destination already exists, unsupported destination category, unknown fragment,
-malformed change path, missing plan authority, safety status blocking,
-planned-source validation failure, secret-boundary violation, provider mutation
-attempt, non-deterministic duplicate paths, and unsupported source categories.
+schema fragment validation failure, malformed change path, missing plan
+authority, safety status blocking, planned-source validation failure,
+secret-boundary violation, provider mutation attempt, non-deterministic
+duplicate paths, and unsupported source categories.
 
 ### `config.apply`
 
@@ -524,7 +568,13 @@ Input schema:
       "$ref": "#/$defs/authoringPlanArtifact",
       "description": "A reviewed agentworks.config.authoring-plan.v1 artifact."
     },
-    "apply_authority": {"enum": ["operator"]}
+    "apply_authority": {"enum": ["operator"]},
+    "fragment_paths": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true,
+      "description": "Optional explicit declarative schema fragment descriptor paths required when the plan touches external namespaces."
+    }
   },
   "additionalProperties": false
 }
@@ -585,11 +635,12 @@ post-change effective Config for the requested behavior, secret-boundary
 validation, all-or-nothing refusal handling, atomic local write, and mutation
 audit emission.
 
-Failure modes: MCP input validation failure, malformed plan artifact,
-`unsupported_plan_kind`, missing apply authority, source category ineligible,
-source untrusted, ownership boundary violation, `source_changed`, safety status
-blocking, validation failure, secret-boundary violation, provider mutation
-attempt, `partial_write_blocked`, and local filesystem write failure.
+Failure modes: MCP input validation failure, malformed plan artifact, schema
+fragment validation failure, `unsupported_plan_kind`, missing apply authority,
+source category ineligible, source untrusted, ownership boundary violation,
+`source_changed`, safety status blocking, validation failure, secret-boundary
+violation, provider mutation attempt, `partial_write_blocked`, and local
+filesystem write failure.
 
 Rollback: for committed durable config, revert the committed config change or
 restore the recorded diff from version control. For local-only operator config,

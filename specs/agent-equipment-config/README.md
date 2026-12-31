@@ -116,9 +116,56 @@ Layer `category` must be one of the source categories below. `trusted = false`
 keeps the source visible for diagnostics without letting it authorize mutation.
 
 Schema fragments are caller-registered. Python callers pass `SchemaFragment`
-objects to the runtime functions. CLI callers use explicit fragment flags. The
-current CLI exposes the bundled `--issue-tracker-ops` fragment; arbitrary CLI
-schema-fragment registration belongs to a later integration surface.
+objects (or load declarative descriptors through `load_schema_fragment` /
+`load_schema_fragments`) to the runtime functions. CLI callers register
+built-in fragments (`--issue-tracker-ops`) and/or repeatable explicit
+declarative descriptor paths (`--schema-fragment <path>`). MCP callers pass
+built-in `fragments` and/or explicit `fragment_paths`.
+
+Declarative external schema fragments use schema version
+`agentworks.config.schema-fragment.v1` in pure JSON (`.json`) or TOML (`.toml`)
+regular files. The loader enforces closed-world key validation, rejects
+symlinks, non-regular files, NUL-containing paths, duplicate JSON keys,
+non-standard JSON constants, oversized or overly nested descriptors, reserved
+namespace `agent_equipment_config`, duplicate namespaces (including
+redefinition of built-in `issue_tracker_ops`), and direct secret values, and
+never executes external code.
+
+Normative `agentworks.config.schema-fragment.v1` summary:
+
+- **Top-level keys:** required `schema_version` (`"agentworks.config.schema-fragment.v1"`),
+  `namespace` (`^[a-z][a-z0-9_]{0,63}$`), positive integer `version`, and
+  `fields`; optional `description`, `migrations`, and `semantic_rules`.
+- **Field keys (`fields.<name>`):** required `type` (`string`, `integer`,
+  `number`, `boolean`, `object`, `array`); optional `required`, `default`,
+  `enum`, `deprecated`, `replacement`, `description`, and `secret_reference`
+  (`type = "object"` only). Fields with `secret_reference = true` or sensitive
+  object field names forbid `enum`, value predicates, and `allowed_combinations`.
+- **Migration keys (`migrations[]`):** required positive integer
+  `from_version` (`< version`, unique) and non-empty `note`; optional
+  `field_renames` mapping source field names to declared scalar target fields
+  (`string`, `integer`, `number`, `boolean`) without rename chains.
+- **Semantic rule keys (`semantic_rules[]`):** required `kind` (`require_when`,
+  `allowed_combinations`, `mutually_exclusive`, `forbid_when`) and non-empty
+  `message`; optional unique `id` (`^[a-zA-Z0-9_.-]{1,64}$`),
+  `requested_behaviors` (`["advisory", "mutation"]` default), `path` (declared
+  field name), and kind-specific `when`, `require_fields`, `require_values`,
+  `fields`, and `combinations`.
+- **Predicates & evaluation semantics:** `when` and `require_values` map
+  declared fields to literal values (shorthand for `equals`) or predicate
+  tables with closed keys from `equals`, `not_equals`, `in`, `not_in`, and
+  `present` (secret-reference and sensitive-object fields permit `present`
+  only). Absent (`null`/unset) fields fail `equals`/`in` and satisfy
+  `not_equals`/`not_in`; `allowed_combinations` evaluates only when all listed
+  fields are non-null; `mutually_exclusive` treats boolean fields as active
+  only when `true` and non-boolean fields as active when present.
+- **Static bounds:** max file size `262,144` bytes, max pre-parse structural
+  nesting depth `64`, max value nesting depth `16`, max `256` fields, `128`
+  enum/predicate list items, `64` migrations, `128` semantic rules, `16`
+  `mutually_exclusive` fields, `8` `allowed_combinations` fields, and `128`
+  combinations per rule. Source layers declaring a `fragment_versions` entry
+  newer than the registered fragment `version` fail closed with a blocking
+  `schema conflict` diagnostic.
 
 ### Consumption contract
 
