@@ -17,7 +17,7 @@ from tools import agent_equipment_config
 
 
 SERVER_NAME = "agent-equipment-config"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18")
 
 

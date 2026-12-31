@@ -4,10 +4,13 @@ Status: Equipment Epic Closeout Record
 
 ## Scope
 
-This closeout records the delivery retrofit for Agent Equipment Config and the
-Codex gear-up validation that promotes delivery compliance to passed. The
-stocked equipment is the published runtime slice completed by #23 and MCP
-parity work completed by #135. This closeout does not reopen either issue.
+This closeout records the delivery retrofit for Agent Equipment Config, the
+Codex gear-up validation that promotes delivery compliance to passed, and the
+#227 / #223 cross-harness extension (version `0.2.0`) adding declarative
+external schema fragments, a decoupled workspace-aware MCP launcher, and
+cross-harness plugin manifests. The stocked equipment builds on the published
+runtime slice completed by #23 and MCP parity work completed by #135. This
+closeout does not reopen either issue.
 
 ## Delivery Surfaces
 
@@ -19,23 +22,37 @@ parity work completed by #135. This closeout does not reopen either issue.
   [`docs/equipment/inspection-test-plans/agent-equipment-config.md`](../equipment/inspection-test-plans/agent-equipment-config.md).
 - Closeout record:
   `docs/closeout/agent-equipment-config-delivery-retrofit.md`.
-- Advertised gear-up surfaces: Config CLI runtime,
-  `tools/agent_equipment_config.py`, stdio MCP server,
-  `tools/agent_equipment_config_mcp_server.py`, Codex plugin, and Config
-  routing skill. The Codex plugin packages a runtime snapshot; checkout
-  discovery selects its data working directory. Refresh snapshots with
-  `tools/build_agent_equipment_config_plugin.py` before publication.
-- Component manifest: required CLI, MCP, docs, Codex plugin, and Config routing
-  skill surfaces; required Codex gear-up validation evidence; optional example
-  Config layers; unavailable secret value resolution.
+- Advertised gear-up surfaces: Config CLI runtime
+  (`tools/agent_equipment_config.py`, plus bundled CLI fallback under
+  `plugins/agent-equipment-config/mcp/runtime/tools/agent_equipment_config.py`),
+  stdio MCP server (`tools/agent_equipment_config_mcp_server.py`,
+  `serverInfo.version = "0.2.0"`), cross-harness plugin manifests (portable
+  Agent Plugins v1.0.0 `plugin.json`, Claude Code `.claude-plugin/plugin.json`
+  and `.claude-plugin/marketplace.json`, Codex `.codex-plugin/plugin.json` and
+  `.agents/plugins/marketplace.json`), documented Antigravity and Pi
+  projections, and Config routing skill. The plugin packages a runtime snapshot
+  and runs from any external consumer workspace without requiring
+  `AGENTWORKS_ROOT` (with optional Agentworks checkout discovery). Refresh
+  snapshots with `tools/build_agent_equipment_config_plugin.py` before
+  publication.
+- Component manifest: required CLI, MCP, docs, Codex plugin, cross-harness
+  plugin manifests, and Config routing skill surfaces; required Codex gear-up
+  validation evidence; optional example Config layers; unavailable secret value
+  resolution.
 
 ## Issue Ops Projection
 
 - Parent issue: #147.
 - Delivery retrofit issue: #152.
 - Codex gear-up validation issue: #156.
-- Historical completed issues: #23 and #135 remain closed because their
-  runtime-slice and MCP-parity work is complete.
+- Historical completed issues: #23, #135, and #227 remain closed because their
+  runtime-slice, MCP-parity, and declarative external schema-fragment work is
+  complete. #223 closes cross-harness packaging, launcher decoupling, verified
+  harness capability grounding, and delivery closeout refresh.
+- Follow-up boundaries: #218 tracks external equipment dependency declarations,
+  compatibility negotiation, and install/upgrade authority; account-backed
+  Codex live review is deferred awaiting regaining ChatGPT access; live
+  user-home harness installations require separate operator confirmation.
 - Dependency state: #147 has no live native dependency blockers. #152 and
   #156 are closed evidence slices for delivery retrofit and Codex gear-up
   validation. #180 and #181 remain open styled design and Storefront follow-ups,
@@ -97,6 +114,15 @@ delivery authority.
 - Residual limit: local Codex installation, marketplace install UI behavior,
   and operator-machine plugin enablement remain outside this validation without
   explicit local-environment approval.
+
+### Cross-Harness Packaging and External Schema Fragments Update (#227 / #223, `0.2.0`)
+
+- Runtime snapshot parity: `python3.14 tools/build_agent_equipment_config_plugin.py --check` passed (exit 0).
+- Harness capability profiles: `python3.14 tools/harness_capability_profiles.py validate --json` passed (20/20 checks ok, exit 0).
+- Full unit suite: `python3.14 -m unittest` passed with 909 tests (exit 0).
+- Final closeout validation: `python3.14 tools/validate_agentworks_integrity.py --final-closeout` passed with 0 failed and 460 passed (exit 0).
+- Diff hygiene: `git diff --check` passed (exit 0).
+- Deferrals: account-backed Codex live review is deferred awaiting regaining ChatGPT access; live Claude Code cross-harness review is tracked before merge; user-home live harness installations require separate operator confirmation; external dependency declaration and upgrade authority belong to `#218`.
 
 This record is durable project evidence. Raw local command logs and temporary
 review scratch files are instance-scoped evidence and belong in PR summaries

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agent-equipment-config",
+  "version": "0.2.0",
+  "description": "Use Agent Equipment Config across harnesses with routing guidance, a self-contained stdio MCP runtime, and a local-write guard hook.",
+  "author": {
+    "name": "Agentworks",
+    "url": "https://github.com/nisavid/agentworks"
+  },
+  "homepage": "https://github.com/nisavid/agentworks",
+  "repository": "https://github.com/nisavid/agentworks",
+  "license": "MIT",
+  "keywords": [
+    "agent-equipment",
+    "config",
+    "cross-harness",
+    "mcp"
+  ]
+}

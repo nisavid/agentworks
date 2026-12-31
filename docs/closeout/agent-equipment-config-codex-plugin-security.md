@@ -156,3 +156,54 @@ caches and files with that name are rejected. Both builder modes refuse extras
 without deleting them. Regression tests exercise rejection in both checks and
 preserve the normal-cache control. Bytecode caches remain inside the installed
 plugin trust boundary; source parity does not attest arbitrary cache contents.
+
+## Cross-Harness Packaging and Decoupled Launcher Addendum (#223)
+
+Scope: decoupling the plugin MCP launcher from mandatory `AGENTWORKS_ROOT`
+checkout discovery, adding portable Agent Plugins v1.0.0 (`plugin.json`) and
+Claude Code (`.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`)
+manifests, synchronizing the `0.2.0` plugin and MCP server version, and
+integrating declarative external schema fragments (`#227`).
+
+### Updated Boundary and Controls
+
+- **External consumer workspaces without `AGENTWORKS_ROOT`:** The launcher no
+  longer exits when `AGENTWORKS_ROOT` and ancestor Agentworks checkout markers
+  are absent. Instead, it keeps the caller's current working directory and
+  executes the bundled snapshot directly. When `AGENTWORKS_ROOT` or an ancestor
+  matches the three Agentworks checkout markers, it still changes directory to
+  that checkout for Agentworks-relative paths.
+- **Symlink-free bundled runtime verification:** Before calling `os.chdir` or
+  `os.execve`, `bundled_server_path()` verifies that `mcp/runtime/`,
+  `mcp/runtime/tools/`, and every bundled file (`__init__.py`,
+  `agent_equipment_config.py`, `agent_equipment_config_mcp_server.py`) are
+  regular, non-symlink entries whose resolved paths stay contained under
+  `mcp/`. Any missing or symlinked runtime entry fails closed with exit code
+  `2` and empty stdout.
+- **Zero consumer or checkout code execution:** The launcher runs the bundled
+  snapshot with Python `-I -S` and a minimal environment (`{}` when
+  `AGENTWORKS_ROOT` is unset; `AGENTWORKS_ROOT` only when set). Hostile shadow
+  modules (`tools/agent_equipment_config_mcp_server.py`,
+  `tools/agent_equipment_config.py`, `tools/__init__.py`, `json.py`,
+  `sitecustomize.py`) placed in an external consumer workspace cannot execute.
+- **Closed-world AST and probe preservation (`#222`):**
+  `tools/validate_agentworks_integrity.py` updates `REVIEWED_LAUNCHER_SOURCE`
+  and its isolated probe to cover `bundled_server_path()` and non-Agentworks
+  directory behavior while preserving full-AST byte-parsed verification and
+  never reopening or executing candidate files.
+- **Cross-harness manifest validation:** The integrity validator strictly
+  validates `plugins/agent-equipment-config/plugin.json` (Agent Plugins v1.0.0
+  closed schema, no custom top-level keys, no unratified `extensions`),
+  `plugins/agent-equipment-config/.claude-plugin/plugin.json` (inline
+  `mcpServers` running `python3.14 -I -S ${CLAUDE_PLUGIN_ROOT}/mcp/agent_equipment_config_launcher.py`,
+  no static secrets, no HTTP URL, no duplicate `hooks` declaration), and
+  `.claude-plugin/marketplace.json` (repo-local source `./plugins/agent-equipment-config`).
+- **Per-harness hook boundary:** `hooks/hooks.json` applies in harnesses that
+  load it (Codex and Claude Code). Harnesses without a verified `PreToolUse`
+  plugin hook surface (such as Antigravity and Pi) do not claim hook execution
+  and continue to rely on the runtime's `apply_authority = "operator"` gate and
+  host tool approval controls.
+- **Deferrals:** Account-backed Codex live review is deferred awaiting
+  regaining ChatGPT access; live user-home plugin installation requires
+  separate operator confirmation; live Claude Code plugin verification is
+  tracked for cross-harness review.

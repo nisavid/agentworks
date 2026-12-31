@@ -16,13 +16,17 @@ surface.
 
 This spec describes desired behavior and the current runtime boundary. It does not implement Agent Equipment.
 
-The Codex plugin distributes a byte-identical snapshot of that server and the
+The plugin bundle (`plugins/agent-equipment-config/`) distributes a
+byte-identical snapshot of that server (`serverInfo.version = "0.2.0"`) and the
 Config engine under `plugins/agent-equipment-config/mcp/runtime/tools/`.
-Its launcher uses checkout discovery only for the data working directory and
-runs installed code with Python `-I -S`. Refresh the snapshot with
-`tools/build_agent_equipment_config_plugin.py` when canonical sources change;
-repository validation enforces parity. An existing installation changes code
-only through a plugin update or reinstall.
+Its launcher runs the bundled snapshot directly in any consumer workspace
+without requiring `AGENTWORKS_ROOT` (optionally changing directory when
+`AGENTWORKS_ROOT` or an ancestor matches an Agentworks checkout), fails closed
+if any bundled file or runtime directory is missing or symlinked, and executes
+only installed code with Python `-I -S` and a minimal environment. Refresh the
+snapshot with `tools/build_agent_equipment_config_plugin.py` when canonical
+sources change; repository validation enforces parity. An existing installation
+changes code only through a plugin update or reinstall.
 
 ## Tool definition contract
 

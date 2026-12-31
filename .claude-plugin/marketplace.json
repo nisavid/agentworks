@@ -1,0 +1,16 @@
+{
+  "name": "agentworks",
+  "owner": {
+    "name": "Agentworks",
+    "url": "https://github.com/nisavid/agentworks"
+  },
+  "description": "Repository plugin marketplace for Agentworks equipment plugins.",
+  "plugins": [
+    {
+      "name": "agent-equipment-config",
+      "description": "Use Agent Equipment Config with routing guidance, a self-contained stdio MCP runtime, and a local-write guard hook.",
+      "source": "./plugins/agent-equipment-config",
+      "category": "productivity"
+    }
+  ]
+}

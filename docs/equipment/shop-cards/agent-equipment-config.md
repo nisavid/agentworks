@@ -5,34 +5,58 @@ Status: Equipment Shop Card
 ## Fit
 
 Use Agent Equipment Config when a Smith, Wielder, or Outfitter needs shared,
-layered configuration for agent equipment without making each equipment line
-rebuild policy loading, provenance, effective-config explanation, config diff,
-or local Config source-write gates.
+layered configuration for agent equipment—including external declarative schema
+fragments—without making each equipment line rebuild policy loading,
+provenance, effective-config explanation, config diff, or local Config
+source-write gates.
 
-It fits local repository and session configuration work. It does not fit secret
-value resolution, harness enforcement, external mutation, or package discovery.
+It fits local repository, operator-local, and session configuration work across
+harnesses. It does not fit secret value resolution, harness enforcement,
+external mutation, ambient file discovery, or external dependency resolution
+(tracked separately in `#218`).
 
 ## What is stocked
 
-The stocked slice is the published local Config runtime and its current
-integration surfaces:
+The stocked slice (`0.2.0`) is the published local Config runtime and its
+cross-harness integration surfaces:
 
 - CLI operations in
   [`tools/agent_equipment_config.py`](../../../tools/agent_equipment_config.py)
   for resolving, validating, diffing, onboarding, proposing, planning,
   applying reviewed Config changes, and previewing or applying registered
-  migrations.
+  migrations, including repeatable `--schema-fragment <path>` loading for
+  declarative `agentworks.config.schema-fragment.v1` JSON and TOML descriptors
+  (`#227`).
 - MCP parity through the importable runtime and the standalone stdio server in
-  [`tools/agent_equipment_config_mcp_server.py`](../../../tools/agent_equipment_config_mcp_server.py).
-- Codex plugin packaging through the repo marketplace at
-  [`.agents/plugins/marketplace.json`](../../../.agents/plugins/marketplace.json)
-  and plugin source under
-  [`plugins/agent-equipment-config/`](../../../plugins/agent-equipment-config/).
-- A thin Codex routing skill at
+  [`tools/agent_equipment_config_mcp_server.py`](../../../tools/agent_equipment_config_mcp_server.py)
+  (`serverInfo.version = "0.2.0"`), accepting built-in `fragments` and external
+  `fragment_paths`.
+- Cross-harness plugin packaging under
+  [`plugins/agent-equipment-config/`](../../../plugins/agent-equipment-config/)
+  with synchronized `0.2.0` manifests:
+  - Portable Agent Plugins v1.0.0 manifest
+    [`plugins/agent-equipment-config/plugin.json`](../../../plugins/agent-equipment-config/plugin.json)
+    (strict v1.0.0 core metadata; `extensions` reserved for `#218`).
+  - Claude Code manifest
+    [`plugins/agent-equipment-config/.claude-plugin/plugin.json`](../../../plugins/agent-equipment-config/.claude-plugin/plugin.json)
+    and repo marketplace
+    [`.claude-plugin/marketplace.json`](../../../.claude-plugin/marketplace.json).
+  - Codex manifest
+    [`plugins/agent-equipment-config/.codex-plugin/plugin.json`](../../../plugins/agent-equipment-config/.codex-plugin/plugin.json),
+    direct `.mcp.json` server map, and repo marketplace
+    [`.agents/plugins/marketplace.json`](../../../.agents/plugins/marketplace.json).
+  - Workspace-aware MCP launcher
+    [`plugins/agent-equipment-config/mcp/agent_equipment_config_launcher.py`](../../../plugins/agent-equipment-config/mcp/agent_equipment_config_launcher.py)
+    that executes the bundled runtime snapshot directly from any external
+    consumer workspace without requiring `AGENTWORKS_ROOT`.
+- A thin cross-harness routing skill at
   [`plugins/agent-equipment-config/skills/agent-equipment-config/SKILL.md`](../../../plugins/agent-equipment-config/skills/agent-equipment-config/SKILL.md)
-  for Smith, Wielder, and Outfitter Config work.
-- A plugin-bundled `PreToolUse` guard hook that denies Config local-write MCP
-  calls missing `apply_authority = "operator"`.
+  for Smith, Wielder, and Outfitter Config work, including Antigravity and Pi
+  projections and bundled CLI fallback.
+- A plugin-bundled `PreToolUse` guard hook (`hooks/hooks.json` and
+  `hooks/config_write_guard.py`) that denies Config local-write MCP calls
+  missing `apply_authority = "operator"` in harnesses that load
+  `hooks/hooks.json` (Codex and Claude Code).
 - Wielder, Smith, and Outfitter guidance in the
   [runtime guide](../agent-equipment-config.md) and
   [integration guide](../agent-equipment-config-integration.md).
@@ -45,11 +69,14 @@ Delivery compliance: passed.
 The canonical stock record is
 [`inventory/equipment.toml`](../../../inventory/equipment.toml). The linked
 [Inspection and Test Plan](../inspection-test-plans/agent-equipment-config.md)
-records the repo-local Codex gear-up checks and residual limits.
+records the repo-local Codex and cross-harness validation checks and residual
+deferrals.
 
 ## Gear-up paths
 
-- Use the CLI when shell commands are the clearest evidence surface:
+- Use the CLI from an Agentworks checkout or directly from an installed plugin
+  bundle in any external workspace when shell commands are the clearest
+  evidence surface or MCP is unavailable:
 
   ```bash
   python3.14 tools/agent_equipment_config.py config validate \
@@ -58,15 +85,26 @@ records the repo-local Codex gear-up checks and residual limits.
     --requested-behavior advisory
   ```
 
-- Use the stdio MCP server when the harness can launch a local MCP process:
+  ```bash
+  python3.14 -I -S <installed-plugin-root>/mcp/runtime/tools/agent_equipment_config.py \
+    config validate \
+    --layer <repo-policy.toml> \
+    --schema-fragment <fragment.json> \
+    --requested-behavior advisory
+  ```
+
+- Use the standalone stdio MCP server or the decoupled plugin launcher when the
+  harness can launch a local MCP process:
 
   ```bash
   python3.14 tools/agent_equipment_config_mcp_server.py
   ```
 
-- Use the Codex plugin from the repo marketplace when a Codex session should
-  equip the routing skill, plugin-local MCP launcher, and local-write guard
-  hook together.
+- Use the plugin manifests for Claude Code (`.claude-plugin/marketplace.json`),
+  Codex (`.agents/plugins/marketplace.json`), or portable Agent Plugins v1.0.0
+  clients (`plugins/agent-equipment-config/plugin.json`), or follow the
+  documented Antigravity and Pi projections in
+  [`plugins/agent-equipment-config/README.md`](../../../plugins/agent-equipment-config/README.md).
 
 - Use the [Config integration guide](../agent-equipment-config-integration.md)
   when adding Config awareness to equipment, harness adapters, hooks, scripts,
@@ -97,6 +135,11 @@ records the repo-local Codex gear-up checks and residual limits.
   [guard hook](../../../plugins/agent-equipment-config/hooks/config_write_guard.py),
   [README](../../../plugins/agent-equipment-config/README.md), and repo
   [marketplace](../../../.agents/plugins/marketplace.json).
+- Required: Cross-harness plugin manifests,
+  [`plugins/agent-equipment-config/plugin.json`](../../../plugins/agent-equipment-config/plugin.json),
+  [`plugins/agent-equipment-config/.claude-plugin/plugin.json`](../../../plugins/agent-equipment-config/.claude-plugin/plugin.json),
+  and Claude Code repo
+  [marketplace](../../../.claude-plugin/marketplace.json).
 - Required: Config routing skill,
   [`plugins/agent-equipment-config/skills/agent-equipment-config/SKILL.md`](../../../plugins/agent-equipment-config/skills/agent-equipment-config/SKILL.md).
 - Required: Codex gear-up validation evidence,
@@ -113,6 +156,8 @@ records the repo-local Codex gear-up checks and residual limits.
   [Agent Equipment Config Inspection and Test Plan](../inspection-test-plans/agent-equipment-config.md).
 - Story closeout:
   [Agent Equipment Config Delivery Retrofit Closeout](../../closeout/agent-equipment-config-delivery-retrofit.md).
+- Security closeout:
+  [Agent Equipment Config Plugin Security Closeout](../../closeout/agent-equipment-config-codex-plugin-security.md).
 - Runtime evidence:
   [Validation Plan](../../../specs/agent-equipment-config/validation-plan.md)
   and
@@ -124,10 +169,14 @@ records the repo-local Codex gear-up checks and residual limits.
 
 ## Support and lifecycle
 
-The published runtime slice is supported as local repository equipment. Its
-delivery compliance is backed by the linked ITP, closeout record, CLI fallback,
-stdio MCP smoke path, Codex plugin source, and routing skill.
+The published runtime slice (`0.2.0`) is supported as local repository and
+cross-harness plugin equipment. Its delivery compliance is backed by the linked
+ITP, closeout records, bundled CLI fallback, stdio MCP smoke paths, decoupled
+launcher isolation tests, cross-harness manifests, and routing skill.
 
-Rollback is documentation-only for this retrofit: remove or revise the stock
-record and its linked card, ITP, closeout, and storefront routes if a later
-review finds the slice should not be stocked.
+User-home live harness installations require separate operator confirmation.
+Account-backed Codex live review is deferred awaiting regaining ChatGPT access;
+external dependency declaration and upgrade authority belong to `#218`.
+Rollback is documentation- and manifest-scoped: revise or revert the stock
+record, plugin manifests, and linked cards if a later review withdraws a
+surface.

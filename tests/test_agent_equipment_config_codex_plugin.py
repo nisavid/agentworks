@@ -96,6 +96,12 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             (repo_root / ".agents/plugins/marketplace.json").read_text(encoding="utf-8"),
             encoding="utf-8",
         )
+        claude_marketplace_target = root / ".claude-plugin/marketplace.json"
+        claude_marketplace_target.parent.mkdir(parents=True, exist_ok=True)
+        claude_marketplace_target.write_text(
+            (repo_root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
         for route_target in [
             "docs/equipment/agent-equipment-config.md",
             "docs/equipment/agent-equipment-config-integration.md",
@@ -280,7 +286,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
     def test_validator_rejects_launcher_isolation_removal_and_checkout_execution(self):
         for before, after in [
             ('"-I", "-S", ', ''),
-            ('Path(__file__).resolve().parent / BUNDLED_SERVER', 'root / REPO_SERVER'),
+            ('bundled_server_path()', 'root / REPO_SERVER'),
         ]:
             with self.subTest(after=after), tempfile.TemporaryDirectory() as tmpdir:
                 root = Path(tmpdir)
@@ -1146,14 +1152,14 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             launcher_text = launcher_path.read_text(encoding="utf-8")
             launcher_path.write_text(
                 launcher_text.replace(
-                    "        return 2\n\n    server = Path(__file__).resolve().parent / BUNDLED_SERVER\n",
-                    "        return 2\n        return 0\n\n    server = Path(__file__).resolve().parent / BUNDLED_SERVER\n",
+                    "        return 2\n\n    if root is not None:\n",
+                    "        return 2\n        return 0\n\n    if root is not None:\n",
                     1,
                 ),
                 encoding="utf-8",
             )
 
-            root_guard_results = validator.validate_agent_equipment_config_codex_plugin(root)
+            bundle_guard_results = validator.validate_agent_equipment_config_codex_plugin(root)
 
             launcher_path.write_text(
                 launcher_text.replace(
@@ -1171,7 +1177,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             "launcher must select the Agentworks data checkout and exec the isolated bundled MCP server",
             "plugins/agent-equipment-config/mcp/agent_equipment_config_launcher.py",
         )
-        self.assertIn(expected, root_guard_results)
+        self.assertIn(expected, bundle_guard_results)
         self.assertIn(expected, exec_guard_results)
 
     def test_validator_rejects_launcher_with_broad_server_environment_passthrough(self):
@@ -1536,6 +1542,35 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             results,
         )
 
+    def test_validator_checks_portable_and_claude_manifests_and_marketplace(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self.write_valid_plugin_fixture(root)
+            portable = json.loads((root / PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8"))
+            portable["$schema"] = "https://agent-plugins.org/schemas/9.9.9/plugin.schema.json"
+            portable["customField"] = "unrecognized"
+            self.write_json(root, PLUGIN_ROOT / "plugin.json", portable)
+
+            claude = json.loads((root / PLUGIN_ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+            claude["hooks"] = "./hooks/hooks.json"
+            claude["mcpServers"]["agent-equipment-config"]["args"] = [
+                "${CLAUDE_PLUGIN_ROOT}/mcp/agent_equipment_config_launcher.py"
+            ]
+            self.write_json(root, PLUGIN_ROOT / ".claude-plugin/plugin.json", claude)
+
+            claude_market = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+            claude_market["plugins"][0]["source"] = "./plugins/missing"
+            self.write_json(root, ".claude-plugin/marketplace.json", claude_market)
+
+            results = validator.validate_agent_equipment_config_codex_plugin(root)
+
+        names = {result.name for result in results if not result.ok}
+        self.assertIn("agent_equipment_config_codex_plugin:portable_manifest:$schema", names)
+        self.assertIn("agent_equipment_config_codex_plugin:portable_manifest:unexpected", names)
+        self.assertIn("agent_equipment_config_codex_plugin:claude_manifest:unexpected", names)
+        self.assertIn("agent_equipment_config_codex_plugin:claude_manifest:mcpServers:agent-equipment-config", names)
+        self.assertIn("agent_equipment_config_codex_plugin:claude_marketplace:source", names)
+
     def test_live_stock_record_requires_plugin_skill_launcher_hook_and_gear_up_paths(self):
         repo_root = Path(__file__).resolve().parents[1]
         inventory = load_toml(repo_root / "inventory/equipment.toml")
@@ -1548,16 +1583,21 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
         components = {component["name"]: component for component in config["components"]}
 
         self.assertEqual("required", components["Codex plugin"]["status"])
+        self.assertEqual("required", components["Cross-harness plugin manifests"]["status"])
         self.assertEqual("required", components["Config routing skill"]["status"])
         self.assertEqual("required", components["Codex gear-up validation"]["status"])
 
         required_paths = (
             set(components["Codex plugin"]["paths"])
+            | set(components["Cross-harness plugin manifests"]["paths"])
             | set(components["Config routing skill"]["paths"])
             | set(components["Codex gear-up validation"]["paths"])
         )
         for relative_path in [
             ".agents/plugins/marketplace.json",
+            ".claude-plugin/marketplace.json",
+            "plugins/agent-equipment-config/plugin.json",
+            "plugins/agent-equipment-config/.claude-plugin/plugin.json",
             "plugins/agent-equipment-config/.codex-plugin/plugin.json",
             "plugins/agent-equipment-config/.mcp.json",
             "plugins/agent-equipment-config/mcp/agent_equipment_config_launcher.py",
@@ -1853,6 +1893,258 @@ class AgentEquipmentConfigLauncherTests(unittest.TestCase):
         self.assertEqual(127, exit_code)
         self.assertIn("could not execute", stderr.getvalue())
         self.assertIn(str(Path(launcher.sys.executable).resolve()), stderr.getvalue())
+
+    def test_launcher_does_not_chdir_when_outside_agentworks_checkout(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            consumer = Path(tmpdir) / "consumer"
+            consumer.mkdir()
+            launcher = load_module(
+                Path(__file__).resolve().parents[1] / LAUNCHER_PATH,
+                "config_launcher_external_consumer",
+            )
+            exec_call = {}
+
+            def fake_execve(command, args, env) -> NoReturn:
+                exec_call["command"] = command
+                exec_call["args"] = args
+                exec_call["env"] = env
+                raise RuntimeError("stop before exec")
+
+            with mock.patch.dict(
+                launcher.os.environ,
+                {"PYTHONPATH": str(consumer), "SECRET_TOKEN": "top-secret"},
+                clear=True,
+            ):
+                with mock.patch.object(launcher.Path, "cwd", return_value=consumer):
+                    with mock.patch.object(launcher.os, "chdir") as chdir:
+                        with mock.patch.object(launcher.os, "execve", side_effect=fake_execve):
+                            with self.assertRaisesRegex(RuntimeError, "stop before exec"):
+                                launcher.launch(["--stdio"])
+
+        chdir.assert_not_called()
+        python_executable = str(Path(launcher.sys.executable).resolve())
+        self.assertEqual(python_executable, exec_call["command"])
+        self.assertEqual(
+            [python_executable, "-I", "-S", str(Path(launcher.__file__).resolve().parent / launcher.BUNDLED_SERVER), "--stdio"],
+            exec_call["args"],
+        )
+        self.assertEqual({}, exec_call["env"])
+
+    def test_launcher_runs_from_external_consumer_workspace_without_agentworks_root_and_resolves_external_fragments(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        fixtures = repo_root / "tests/fixtures/agent_equipment_config"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            installed = base / "installed plugin"
+            shutil.copytree(repo_root / PLUGIN_ROOT, installed)
+
+            consumer = base / "external-consumer"
+            (consumer / "fragments").mkdir(parents=True)
+            (consumer / "config").mkdir(parents=True)
+            (consumer / "tools").mkdir(parents=True)
+
+            for name in [
+                "rolecasting.fragment.json",
+                "real_skills_unleashed.fragment.toml",
+            ]:
+                shutil.copyfile(fixtures / name, consumer / "fragments" / name)
+            for name in [
+                "rolecasting-repo-policy.toml",
+                "rolecasting-operator-local.toml",
+                "rolecasting-session-override.toml",
+                "real-skills-repo-policy.toml",
+                "real-skills-operator-local.toml",
+            ]:
+                shutil.copyfile(fixtures / name, consumer / "config" / name)
+
+            sentinel = base / "consumer-shadow-executed"
+            poison = f"from pathlib import Path\nPath({str(sentinel)!r}).write_text('pwned')\n"
+            for hostile in [
+                "tools/agent_equipment_config_mcp_server.py",
+                "tools/agent_equipment_config.py",
+                "tools/__init__.py",
+                "json.py",
+                "sitecustomize.py",
+            ]:
+                (consumer / hostile).write_text(poison, encoding="utf-8")
+
+            messages = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-11-25"},
+                },
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "config.resolve",
+                        "arguments": {
+                            "layer_paths": [
+                                "config/rolecasting-repo-policy.toml",
+                                "config/rolecasting-operator-local.toml",
+                            ],
+                            "plain_handoff_paths": [
+                                "config/rolecasting-session-override.toml",
+                            ],
+                            "fragment_paths": ["fragments/rolecasting.fragment.json"],
+                            "requested_behavior": "mutation",
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "config.validate",
+                        "arguments": {
+                            "layer_paths": [
+                                str(consumer / "config/real-skills-repo-policy.toml"),
+                                str(consumer / "config/real-skills-operator-local.toml"),
+                            ],
+                            "fragment_paths": [str(consumer / "fragments/real_skills_unleashed.fragment.toml")],
+                            "requested_behavior": "mutation",
+                        },
+                    },
+                },
+            ]
+
+            env = {
+                "PYTHONPATH": str(consumer),
+                "SECRET_TOKEN": "must-not-leak",
+            }
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", str(installed / "mcp/agent_equipment_config_launcher.py")],
+                cwd=consumer,
+                env=env,
+                input="".join(json.dumps(message) + "\n" for message in messages),
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+
+            self.assertFalse(sentinel.exists(), result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            responses = [json.loads(line) for line in result.stdout.splitlines()]
+            self.assertEqual(len(responses), 4, result.stdout)
+            self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "agent-equipment-config")
+            self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "0.2.0")
+            self.assertIn("config.resolve", [tool["name"] for tool in responses[1]["result"]["tools"]])
+
+            rolecasting_result = responses[2]["result"]
+            self.assertFalse(rolecasting_result.get("isError", False), rolecasting_result)
+            rc_payload = rolecasting_result["structuredContent"]["result"]
+            self.assertEqual(rc_payload["safety_status"], "usable")
+            self.assertEqual(rc_payload["effective"]["rolecasting"]["writer_routing"]["value"], "single-writer")
+            self.assertEqual(rc_payload["effective"]["rolecasting"]["provider_api_key"]["secret_reference"]["name"], "<redacted>")
+
+            real_skills_result = responses[3]["result"]
+            self.assertFalse(real_skills_result.get("isError", False), real_skills_result)
+            rs_payload = real_skills_result["structuredContent"]["result"]
+            self.assertTrue(rs_payload["passed"])
+            self.assertEqual(rs_payload["safety_status"], "usable")
+
+    def test_launcher_rejects_symlink_escaped_bundled_runtime(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        for target_kind in (
+            "runtime_dir",
+            "tools_dir",
+            "__init__.py",
+            "agent_equipment_config.py",
+            "agent_equipment_config_mcp_server.py",
+        ):
+            with self.subTest(target_kind=target_kind), tempfile.TemporaryDirectory() as tmpdir:
+                base = Path(tmpdir)
+                installed = base / "installed plugin"
+                shutil.copytree(repo_root / PLUGIN_ROOT, installed)
+                outside = base / "outside"
+                outside.mkdir()
+                sentinel = base / "symlink-escaped-executed"
+                poison = f"from pathlib import Path\nPath({str(sentinel)!r}).touch()\n"
+                if target_kind == "runtime_dir":
+                    shutil.copytree(installed / "mcp/runtime", outside / "runtime")
+                    shutil.rmtree(installed / "mcp/runtime")
+                    (installed / "mcp/runtime").symlink_to(outside / "runtime", target_is_directory=True)
+                elif target_kind == "tools_dir":
+                    shutil.copytree(installed / "mcp/runtime/tools", outside / "tools")
+                    shutil.rmtree(installed / "mcp/runtime/tools")
+                    (installed / "mcp/runtime/tools").symlink_to(outside / "tools", target_is_directory=True)
+                else:
+                    escaped = outside / target_kind
+                    escaped.write_text(poison, encoding="utf-8")
+                    bundled = installed / "mcp/runtime/tools" / target_kind
+                    bundled.unlink()
+                    bundled.symlink_to(escaped)
+
+                result = subprocess.run(
+                    [sys.executable, "-I", "-S", str(installed / "mcp/agent_equipment_config_launcher.py")],
+                    cwd=outside,
+                    env={},
+                    input="",
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("symlink-free", result.stderr)
+                self.assertFalse(sentinel.exists())
+
+    def test_claude_code_mcp_launcher_command_runs_from_consumer_workspace(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        fixtures = repo_root / "tests/fixtures/agent_equipment_config"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            installed = base / "installed plugin"
+            shutil.copytree(repo_root / PLUGIN_ROOT, installed)
+            consumer = base / "consumer"
+            consumer.mkdir()
+            shutil.copyfile(fixtures / "rolecasting.fragment.json", consumer / "rolecasting.fragment.json")
+            shutil.copyfile(fixtures / "rolecasting-repo-policy.toml", consumer / "repo-policy.toml")
+
+            claude_manifest = json.loads((installed / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+            server_spec = claude_manifest["mcpServers"]["agent-equipment-config"]
+            self.assertEqual(server_spec["command"], "python3.14")
+            expanded_args = [
+                arg.replace("${CLAUDE_PLUGIN_ROOT}", str(installed)) for arg in server_spec["args"]
+            ]
+            messages = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "config.validate",
+                        "arguments": {
+                            "layer_paths": ["repo-policy.toml"],
+                            "fragment_paths": ["rolecasting.fragment.json"],
+                            "requested_behavior": "advisory",
+                        },
+                    },
+                },
+            ]
+            result = subprocess.run(
+                [sys.executable, *expanded_args],
+                cwd=consumer,
+                env={},
+                input="".join(json.dumps(message) + "\n" for message in messages),
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            responses = [json.loads(line) for line in result.stdout.splitlines()]
+            self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "0.2.0")
+            self.assertTrue(responses[1]["result"]["structuredContent"]["result"]["passed"])
 
 
 class AgentEquipmentConfigGuardHookTests(unittest.TestCase):

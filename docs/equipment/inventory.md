@@ -29,11 +29,12 @@ Equipment Inspection and Test Plans live in the
 ## Gear-Up Paths
 
 [Agent Equipment Config](agent-equipment-config.md) is available now as a
-published runtime and Codex plugin surface, and the
+published runtime and cross-harness plugin surface (version `0.2.0`), and the
 [Config integration guide](agent-equipment-config-integration.md) shows how
 Smiths, Wielders, and Outfitters connect that runtime to equipment and harness
 surfaces.
 
-Config now has a stocked inventory record and
+Config has a stocked inventory record and
 [shop card](shop-cards/agent-equipment-config.md). Its delivery compliance is
-passed with repo-local Codex gear-up evidence in the linked ITP.
+passed with repo-local Codex and cross-harness validation evidence (and
+explicit deferrals) in the linked ITP.

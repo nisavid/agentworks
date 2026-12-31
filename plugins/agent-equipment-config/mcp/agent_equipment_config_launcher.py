@@ -9,6 +9,11 @@ from pathlib import Path
 
 REPO_SERVER = Path("tools/agent_equipment_config_mcp_server.py")
 BUNDLED_SERVER = Path("runtime/tools/agent_equipment_config_mcp_server.py")
+BUNDLED_RUNTIME_FILES = (
+    "__init__.py",
+    "agent_equipment_config.py",
+    "agent_equipment_config_mcp_server.py",
+)
 REPO_MARKER = Path("inventory/equipment.toml")
 MARKETPLACE_MARKER = Path(".agents/plugins/marketplace.json")
 SERVER_ENV_VAR_NAMES = ("AGENTWORKS_ROOT",)
@@ -56,6 +61,28 @@ def find_agentworks_root(*, env_root: str | None = None, start_dir: Path | None 
     return None
 
 
+def bundled_server_path() -> Path | None:
+    mcp_dir = Path(__file__).resolve().parent
+    runtime_dir = mcp_dir / "runtime"
+    tools_dir = runtime_dir / "tools"
+    if (
+        runtime_dir.is_symlink()
+        or not runtime_dir.is_dir()
+        or tools_dir.is_symlink()
+        or not tools_dir.is_dir()
+    ):
+        return None
+    for name in BUNDLED_RUNTIME_FILES:
+        entry = tools_dir / name
+        if entry.is_symlink() or not entry.is_file():
+            return None
+        try:
+            entry.resolve(strict=True).relative_to(mcp_dir)
+        except (OSError, ValueError):
+            return None
+    return tools_dir / BUNDLED_SERVER.name
+
+
 def server_environment() -> dict[str, str]:
     return {
         name: value
@@ -69,25 +96,18 @@ def launch(argv: list[str] | None = None) -> int:
     root = find_agentworks_root(
         env_root=os.environ.get("AGENTWORKS_ROOT"),
     )
-    if root is None:
+    server = bundled_server_path()
+    if server is None:
         print(
-            "Agent Equipment Config MCP launcher could not find an Agentworks "
-            "checkout. Set AGENTWORKS_ROOT to the checkout containing "
-            "tools/agent_equipment_config_mcp_server.py.",
+            "Agent Equipment Config MCP launcher could not find a complete, "
+            f"symlink-free runtime bundle near {BUNDLED_SERVER} in the installed "
+            "plugin. Reinstall the plugin.",
             file=sys.stderr,
         )
         return 2
 
-    server = Path(__file__).resolve().parent / BUNDLED_SERVER
-    if not all((server.parent / name).is_file() for name in ("__init__.py", "agent_equipment_config.py", server.name)):
-        print(
-            "Agent Equipment Config MCP launcher could not find the complete runtime bundle near "
-            f"{BUNDLED_SERVER} in the installed plugin. Reinstall the plugin.",
-            file=sys.stderr,
-        )
-        return 2
-
-    os.chdir(root)
+    if root is not None:
+        os.chdir(root)
     python_executable = str(Path(sys.executable).resolve())
     try:
         os.execve(

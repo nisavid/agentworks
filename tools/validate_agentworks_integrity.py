@@ -131,7 +131,7 @@ VALIDATION_INVENTORY = [
     {
         "check": "agent_equipment_config_codex_plugin",
         "boundary": "agentworks_integrity",
-        "relationship": "Top-level validation for the repo marketplace, Codex plugin manifest, MCP launcher, guard hook, and routing skill for Agent Equipment Config.",
+        "relationship": "Top-level validation for the repo marketplaces, cross-harness plugin manifests, decoupled MCP launcher, guard hook, and routing skill for Agent Equipment Config.",
     },
     {
         "check": "published_equipment_inventory_view",
@@ -1626,9 +1626,18 @@ PUBLISHED_EQUIPMENT_EMPTY_STOCK_SENTENCE = (
     "No stocked equipment is recorded in `inventory/equipment.toml` yet."
 )
 AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT = "plugins/agent-equipment-config"
+AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION = "0.2.0"
+AGENT_PLUGINS_V1_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 AGENT_EQUIPMENT_CONFIG_PLUGIN_MARKETPLACE_PATH = ".agents/plugins/marketplace.json"
+AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH = ".claude-plugin/marketplace.json"
+AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH = (
+    f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/plugin.json"
+)
 AGENT_EQUIPMENT_CONFIG_PLUGIN_MANIFEST_PATH = (
     f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.codex-plugin/plugin.json"
+)
+AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH = (
+    f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.claude-plugin/plugin.json"
 )
 AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH = f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.mcp.json"
 AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH = f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/hooks/hooks.json"
@@ -1654,7 +1663,10 @@ AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_PATHS = [
 AGENT_EQUIPMENT_CONFIG_PLUGIN_REQUIRED_PATHS = [
     *AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_PATHS,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_MARKETPLACE_PATH,
+    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+    AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_MANIFEST_PATH,
+    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH,
@@ -1676,6 +1688,13 @@ AGENT_EQUIPMENT_CONFIG_PLUGIN_STOCK_COMPONENT_PATHS = {
             AGENT_EQUIPMENT_CONFIG_PLUGIN_README_PATH,
         }
     ),
+    "Cross-harness plugin manifests": frozenset(
+        {
+            AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+            AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
+            AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+        }
+    ),
     "Config routing skill": frozenset({AGENT_EQUIPMENT_CONFIG_PLUGIN_SKILL_PATH}),
     "Codex gear-up validation": frozenset(
         {
@@ -1686,6 +1705,7 @@ AGENT_EQUIPMENT_CONFIG_PLUGIN_STOCK_COMPONENT_PATHS = {
 }
 AGENT_EQUIPMENT_CONFIG_PLUGIN_STOCK_COMPONENT_KINDS = {
     "Codex plugin": "plugin",
+    "Cross-harness plugin manifests": "plugin",
     "Config routing skill": "skill",
     "Codex gear-up validation": "validation",
 }
@@ -7071,6 +7091,11 @@ from pathlib import Path
 
 REPO_SERVER = Path("tools/agent_equipment_config_mcp_server.py")
 BUNDLED_SERVER = Path("runtime/tools/agent_equipment_config_mcp_server.py")
+BUNDLED_RUNTIME_FILES = (
+    "__init__.py",
+    "agent_equipment_config.py",
+    "agent_equipment_config_mcp_server.py",
+)
 REPO_MARKER = Path("inventory/equipment.toml")
 MARKETPLACE_MARKER = Path(".agents/plugins/marketplace.json")
 SERVER_ENV_VAR_NAMES = ("AGENTWORKS_ROOT",)
@@ -7118,6 +7143,28 @@ def find_agentworks_root(*, env_root: str | None = None, start_dir: Path | None 
     return None
 
 
+def bundled_server_path() -> Path | None:
+    mcp_dir = Path(__file__).resolve().parent
+    runtime_dir = mcp_dir / "runtime"
+    tools_dir = runtime_dir / "tools"
+    if (
+        runtime_dir.is_symlink()
+        or not runtime_dir.is_dir()
+        or tools_dir.is_symlink()
+        or not tools_dir.is_dir()
+    ):
+        return None
+    for name in BUNDLED_RUNTIME_FILES:
+        entry = tools_dir / name
+        if entry.is_symlink() or not entry.is_file():
+            return None
+        try:
+            entry.resolve(strict=True).relative_to(mcp_dir)
+        except (OSError, ValueError):
+            return None
+    return tools_dir / BUNDLED_SERVER.name
+
+
 def server_environment() -> dict[str, str]:
     return {
         name: value
@@ -7131,25 +7178,18 @@ def launch(argv: list[str] | None = None) -> int:
     root = find_agentworks_root(
         env_root=os.environ.get("AGENTWORKS_ROOT"),
     )
-    if root is None:
+    server = bundled_server_path()
+    if server is None:
         print(
-            "Agent Equipment Config MCP launcher could not find an Agentworks "
-            "checkout. Set AGENTWORKS_ROOT to the checkout containing "
-            "tools/agent_equipment_config_mcp_server.py.",
+            "Agent Equipment Config MCP launcher could not find a complete, "
+            f"symlink-free runtime bundle near {BUNDLED_SERVER} in the installed "
+            "plugin. Reinstall the plugin.",
             file=sys.stderr,
         )
         return 2
 
-    server = Path(__file__).resolve().parent / BUNDLED_SERVER
-    if not all((server.parent / name).is_file() for name in ("__init__.py", "agent_equipment_config.py", server.name)):
-        print(
-            "Agent Equipment Config MCP launcher could not find the complete runtime bundle near "
-            f"{BUNDLED_SERVER} in the installed plugin. Reinstall the plugin.",
-            file=sys.stderr,
-        )
-        return 2
-
-    os.chdir(root)
+    if root is not None:
+        os.chdir(root)
     python_executable = str(Path(sys.executable).resolve())
     try:
         os.execve(
@@ -7283,6 +7323,7 @@ from pathlib import Path
 
 root = Path(sys.argv[2]).resolve()
 module = types.ModuleType("agent_equipment_config_launcher_probe")
+module.__file__ = sys.argv[1]
 exec(compile(LAUNCHER_SOURCE, sys.argv[1], "exec"), module.__dict__)
 plugin_mcp_dir = root / "plugins/agent-equipment-config/mcp"
 module.os.environ.clear()
@@ -7302,11 +7343,15 @@ def render(value):
 print(
     json.dumps(
         {
+            "bundled_server": render(module.bundled_server_path()),
             "env": render(module.find_agentworks_root(env_root=str(root), start_dir=root.parent)),
             "cwd": render(module.find_agentworks_root(env_root=None, start_dir=plugin_mcp_dir)),
             "default_start": render(module.find_agentworks_root(env_root=None)),
             "fallback": render(
                 module.find_agentworks_root(env_root=str(root / "missing"), start_dir=plugin_mcp_dir)
+            ),
+            "outside": render(
+                module.find_agentworks_root(env_root=str(root / "missing"), start_dir=Path("/"))
             ),
             "server_environment": dict(module.server_environment()),
             "server_environment_missing": server_environment_missing,
@@ -7351,11 +7396,16 @@ print(
             AGENT_EQUIPMENT_CONFIG_PLUGIN_LAUNCHER_PATH,
         )
     expected_root = str(root.resolve())
+    expected_bundled_server = str(
+        (root / AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_ROOT / "agent_equipment_config_mcp_server.py").resolve()
+    )
     expected = {
+        "bundled_server": expected_bundled_server,
         "cwd": expected_root,
         "default_start": expected_root,
         "env": expected_root,
         "fallback": expected_root,
+        "outside": None,
         "server_environment": {"AGENTWORKS_ROOT": expected_root},
         "server_environment_missing": {},
     }
@@ -8181,7 +8231,7 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
     elif manifest is not None:
         required_manifest_values = {
             "name": "agent-equipment-config",
-            "version": "0.1.1",
+            "version": AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION,
             "description": None,
             "repository": "https://github.com/nisavid/agentworks",
         }
@@ -8311,6 +8361,309 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
                         False,
                         f"unexpected interface keys: {', '.join(unexpected_interface_keys)}",
                         AGENT_EQUIPMENT_CONFIG_PLUGIN_MANIFEST_PATH,
+                    )
+                )
+
+    portable_manifest, error = load_json_object(
+        root, AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH
+    )
+    if error is not None:
+        results.append(error)
+    elif portable_manifest is not None:
+        allowed_portable_keys = {
+            "$schema",
+            "name",
+            "version",
+            "description",
+            "author",
+            "homepage",
+            "repository",
+            "license",
+            "keywords",
+            "extensions",
+        }
+        unexpected_portable_keys = sorted(set(portable_manifest) - allowed_portable_keys)
+        if unexpected_portable_keys:
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:portable_manifest:unexpected",
+                    False,
+                    f"unexpected portable manifest keys: {', '.join(unexpected_portable_keys)}",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
+                )
+            )
+        for field, expected in {
+            "$schema": AGENT_PLUGINS_V1_SCHEMA,
+            "name": "agent-equipment-config",
+            "version": AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION,
+            "description": None,
+            "repository": "https://github.com/nisavid/agentworks",
+        }.items():
+            value = portable_manifest.get(field)
+            if expected is None:
+                valid = isinstance(value, str) and bool(value.strip())
+                detail = f"{field} must be a non-empty string"
+            else:
+                valid = value == expected
+                detail = f"{field} must be {expected}"
+            if not valid:
+                results.append(
+                    CheckResult(
+                        f"agent_equipment_config_codex_plugin:portable_manifest:{field}",
+                        False,
+                        detail,
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
+                    )
+                )
+        portable_author = portable_manifest.get("author")
+        if not (
+            isinstance(portable_author, dict)
+            and set(portable_author) <= {"name", "email", "url"}
+            and isinstance(portable_author.get("name"), str)
+            and portable_author.get("name", "").strip()
+            and isinstance(portable_author.get("url"), str)
+            and portable_author.get("url", "").strip()
+        ):
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:portable_manifest:author",
+                    False,
+                    "author must contain non-empty name and url with only standard Agent Plugins fields",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
+                )
+            )
+        portable_keywords = portable_manifest.get("keywords")
+        if not (
+            isinstance(portable_keywords, list)
+            and portable_keywords
+            and all(isinstance(item, str) and item.strip() for item in portable_keywords)
+        ):
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:portable_manifest:keywords",
+                    False,
+                    "keywords must be a non-empty list of strings",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
+                )
+            )
+        if "extensions" in portable_manifest:
+            extensions = portable_manifest["extensions"]
+            if not isinstance(extensions, dict) or not all(
+                isinstance(key, str) and isinstance(val, dict) for key, val in extensions.items()
+            ):
+                results.append(
+                    CheckResult(
+                        "agent_equipment_config_codex_plugin:portable_manifest:extensions",
+                        False,
+                        "extensions must map string namespaces to objects",
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_PORTABLE_MANIFEST_PATH,
+                    )
+                )
+
+    claude_manifest, error = load_json_object(
+        root, AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH
+    )
+    if error is not None:
+        results.append(error)
+    elif claude_manifest is not None:
+        allowed_claude_keys = {
+            "name",
+            "displayName",
+            "version",
+            "description",
+            "author",
+            "homepage",
+            "repository",
+            "license",
+            "keywords",
+            "mcpServers",
+        }
+        unexpected_claude_keys = sorted(set(claude_manifest) - allowed_claude_keys)
+        if unexpected_claude_keys:
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_manifest:unexpected",
+                    False,
+                    f"unexpected Claude manifest keys: {', '.join(unexpected_claude_keys)}",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+                )
+            )
+        for field, expected in {
+            "name": "agent-equipment-config",
+            "displayName": "Agent Equipment Config",
+            "version": AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION,
+            "description": None,
+            "repository": "https://github.com/nisavid/agentworks",
+        }.items():
+            value = claude_manifest.get(field)
+            if expected is None:
+                valid = isinstance(value, str) and bool(value.strip())
+                detail = f"{field} must be a non-empty string"
+            else:
+                valid = value == expected
+                detail = f"{field} must be {expected}"
+            if not valid:
+                results.append(
+                    CheckResult(
+                        f"agent_equipment_config_codex_plugin:claude_manifest:{field}",
+                        False,
+                        detail,
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+                    )
+                )
+        claude_author = claude_manifest.get("author")
+        if not (
+            isinstance(claude_author, dict)
+            and isinstance(claude_author.get("name"), str)
+            and claude_author.get("name", "").strip()
+            and isinstance(claude_author.get("url"), str)
+            and claude_author.get("url", "").strip()
+        ):
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_manifest:author",
+                    False,
+                    "author.name and author.url must be non-empty strings",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+                )
+            )
+        claude_mcp = claude_manifest.get("mcpServers")
+        if not isinstance(claude_mcp, dict) or set(claude_mcp) != {"agent-equipment-config"}:
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_manifest:mcpServers",
+                    False,
+                    "mcpServers must declare only agent-equipment-config",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+                )
+            )
+        else:
+            claude_server = claude_mcp["agent-equipment-config"]
+            expected_claude_args = [
+                "-I",
+                "-S",
+                "${CLAUDE_PLUGIN_ROOT}/mcp/agent_equipment_config_launcher.py",
+            ]
+            if (
+                not isinstance(claude_server, dict)
+                or set(claude_server) != {"command", "args"}
+                or claude_server.get("command") != "python3.14"
+                or claude_server.get("args") != expected_claude_args
+            ):
+                results.append(
+                    CheckResult(
+                        "agent_equipment_config_codex_plugin:claude_manifest:mcpServers:agent-equipment-config",
+                        False,
+                        "Claude mcpServers.agent-equipment-config must run python3.14 -I -S ${CLAUDE_PLUGIN_ROOT}/mcp/agent_equipment_config_launcher.py",
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+                    )
+                )
+
+    claude_marketplace, error = load_json_object(
+        root, AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH
+    )
+    if error is not None:
+        results.append(error)
+    elif claude_marketplace is not None:
+        if claude_marketplace.get("name") != "agentworks":
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_marketplace:name",
+                    False,
+                    "Claude marketplace name must be agentworks",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                )
+            )
+        owner = claude_marketplace.get("owner")
+        if not (
+            isinstance(owner, dict)
+            and isinstance(owner.get("name"), str)
+            and owner.get("name", "").strip()
+        ):
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_marketplace:owner",
+                    False,
+                    "Claude marketplace owner.name must be a non-empty string",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                )
+            )
+        if not (
+            isinstance(claude_marketplace.get("description"), str)
+            and claude_marketplace.get("description", "").strip()
+        ):
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_marketplace:description",
+                    False,
+                    "Claude marketplace description must be present",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                )
+            )
+        claude_plugins = claude_marketplace.get("plugins")
+        claude_plugin_records = claude_plugins if isinstance(claude_plugins, list) else []
+        claude_matches = [
+            item
+            for item in claude_plugin_records
+            if isinstance(item, dict) and item.get("name") == "agent-equipment-config"
+        ]
+        if len(claude_matches) != 1:
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_marketplace:agent-equipment-config",
+                    False,
+                    "Claude marketplace must contain exactly one agent-equipment-config plugin",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                )
+            )
+        else:
+            claude_record = claude_matches[0]
+            claude_source = claude_record.get("source")
+            if claude_source != "./plugins/agent-equipment-config":
+                results.append(
+                    CheckResult(
+                        "agent_equipment_config_codex_plugin:claude_marketplace:source",
+                        False,
+                        "Claude marketplace source must be ./plugins/agent-equipment-config",
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                    )
+                )
+            else:
+                target_rel = claude_source.removeprefix("./")
+                source_ok, source_detail, _source_path = repo_relative_path_status(
+                    root, target_rel, "directory"
+                )
+                if not source_ok:
+                    results.append(
+                        CheckResult(
+                            "agent_equipment_config_codex_plugin:claude_marketplace:source",
+                            False,
+                            source_detail,
+                            AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                        )
+                    )
+            if not (
+                isinstance(claude_record.get("description"), str)
+                and claude_record.get("description", "").strip()
+            ):
+                results.append(
+                    CheckResult(
+                        "agent_equipment_config_codex_plugin:claude_marketplace:plugin_description",
+                        False,
+                        "Claude marketplace plugin description must be present",
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                    )
+                )
+            if not (
+                isinstance(claude_record.get("category"), str)
+                and claude_record.get("category", "").strip()
+            ):
+                results.append(
+                    CheckResult(
+                        "agent_equipment_config_codex_plugin:claude_marketplace:category",
+                        False,
+                        "Claude marketplace plugin category must be present",
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
                     )
                 )
 

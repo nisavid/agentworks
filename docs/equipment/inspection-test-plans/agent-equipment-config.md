@@ -4,9 +4,11 @@ Status: Equipment Inspection and Test Plan
 
 ## Scope
 
-This ITP covers the Agent Equipment Config delivery retrofit for #152 and the
-Codex gear-up validation for #156. The stocked slice is the published Config
-runtime, its current MCP parity surface, and the repo-owned Codex plugin
+This ITP covers the Agent Equipment Config delivery retrofit for #152, the
+Codex gear-up validation for #156, and the cross-harness packaging, decoupled
+launcher, and declarative external schema-fragment extension delivered by #227
+and #223 (synchronized version `0.2.0`). The stocked slice is the published
+Config runtime, its MCP parity surface, and the repo-owned cross-harness plugin
 bundle.
 
 ## Subject Under Inspection
@@ -25,10 +27,18 @@ bundle.
   [`tools/agent_equipment_config.py`](../../../tools/agent_equipment_config.py).
 - MCP wrapper:
   [`tools/agent_equipment_config_mcp_server.py`](../../../tools/agent_equipment_config_mcp_server.py).
-- Codex plugin:
-  [`plugins/agent-equipment-config/`](../../../plugins/agent-equipment-config/).
-- Repo marketplace:
-  [`.agents/plugins/marketplace.json`](../../../.agents/plugins/marketplace.json).
+- Cross-harness plugin bundle:
+  [`plugins/agent-equipment-config/`](../../../plugins/agent-equipment-config/)
+  (`plugin.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`,
+  `.mcp.json`, `mcp/agent_equipment_config_launcher.py`, `hooks/hooks.json`,
+  `hooks/config_write_guard.py`, `skills/agent-equipment-config/SKILL.md`).
+- Repo marketplaces:
+  [`.agents/plugins/marketplace.json`](../../../.agents/plugins/marketplace.json)
+  (Codex) and
+  [`.claude-plugin/marketplace.json`](../../../.claude-plugin/marketplace.json)
+  (Claude Code).
+- Security closeout:
+  [`docs/closeout/agent-equipment-config-codex-plugin-security.md`](../../closeout/agent-equipment-config-codex-plugin-security.md).
 
 ## Inspection Checklist
 
@@ -45,11 +55,28 @@ bundle.
   with plugin-root-confined paths.
 - The bundled MCP config uses the local launcher, passes through only
   `AGENTWORKS_ROOT`, uses Python `-I -S`, and keeps prompt approval for local-write tools.
-- The plugin-local launcher prefers a valid `AGENTWORKS_ROOT`, then checks the
-  working directory and its parents for the server, inventory, and `agentworks`
-  marketplace markers. It selects the data working directory, then executes
-  only the installed runtime snapshot with `-I -S`. Missing bundles fail closed;
-  modified checkout Python files cannot change the executable server.
+- The plugin-local launcher runs its bundled runtime snapshot directly from any
+  external non-Agentworks consumer workspace without requiring
+  `AGENTWORKS_ROOT`. When `AGENTWORKS_ROOT` or an ancestor directory matches
+  the server, inventory, and `agentworks` marketplace markers, it changes
+  directory to that checkout for relative Config paths; otherwise it stays in
+  the caller's working directory. Before `os.execve`, it verifies that
+  `mcp/runtime/`, `mcp/runtime/tools/`, and all bundled files are regular,
+  non-symlink files contained under `mcp/`, then executes only the installed
+  runtime snapshot with `-I -S` and a minimal environment. Missing or symlinked
+  bundles fail closed; consumer or checkout Python files cannot execute.
+- The portable Agent Plugins v1.0.0 manifest (`plugin.json`), Claude Code
+  manifest (`.claude-plugin/plugin.json`), Codex manifest
+  (`.codex-plugin/plugin.json`), and standalone/bundled MCP server all declare
+  synchronized version `0.2.0`.
+- External declarative schema fragments (`agentworks.config.schema-fragment.v1`)
+  from `#227` resolve and validate over stdio JSON-RPC through the decoupled
+  launcher from an external consumer workspace (proved with `rolecasting` and
+  `real_skills_unleashed` fixtures).
+- Harness-specific claims for Codex (`0.139.0`) and Claude Code (`2.1.138`) are
+  grounded in `docs/harness-capabilities/vanilla/`; Antigravity and Pi (`1.10.0`)
+  projections explicitly note the absence of dedicated Vanilla Harness
+  Capability Profiles and do not claim `hooks/hooks.json` execution.
 - The `PreToolUse` guard hook ignores unrelated tools and denies Config
   local-write MCP calls missing `apply_authority = "operator"`.
 - The routing skill is thin and links to the runtime guide, integration guide,
@@ -145,6 +172,14 @@ separate verification for the renamed identifiers and validator.
   stock TOML, tests, ITP, closeout, shop card, and inventory projection with no
   plausible security candidates.
 
+### Cross-Harness Packaging and External Schema Fragments Extension (#227 / #223, `0.2.0`)
+
+- `python3.14 tools/build_agent_equipment_config_plugin.py --check`: passed (exit 0).
+- `python3.14 tools/harness_capability_profiles.py validate --json`: passed (20/20 checks ok, exit 0).
+- `python3.14 -m unittest`: passed with 909 tests (exit 0), including external non-Agentworks consumer workspace stdio JSON-RPC tests for `rolecasting` and `real_skills_unleashed` fragments, symlink-escape refusal tests, Claude Code `${CLAUDE_PLUGIN_ROOT}` launcher tests, and cross-harness manifest validation tests.
+- `python3.14 tools/validate_agentworks_integrity.py --final-closeout`: passed with 0 failed and 460 passed (exit 0).
+- `git diff --check`: passed (exit 0).
+
 ## Residual Limits
 
 - The repo-local path proves the stock record, shop card, plugin source, MCP
@@ -152,7 +187,16 @@ separate verification for the renamed identifiers and validator.
   consistent.
 - Local Codex installation, marketplace install UI behavior, and operator
   machine plugin enablement remain outside this validation because they require
-  explicit approval before mutating the operator's Codex environment.
+  explicit operator confirmation before mutating user harness homes.
+- Account-backed Codex live review is deferred awaiting regaining ChatGPT
+  access; non-account isolated scratch mechanics and validator checks remain in
+  scope and verified.
+- Live Claude Code cross-harness review is tracked as a separate cross-harness
+  review gate before merge.
+- Antigravity and Pi do not yet have dedicated Vanilla Harness Capability
+  Profiles under `docs/harness-capabilities/vanilla/`; claims for those
+  harnesses remain scoped to verified portable manifest/skill layout, local Pi
+  CLI help (`1.10.0`), operator-configured stdio MCP, and bundled CLI fallback.
 
 ## Evidence Requirements
 
