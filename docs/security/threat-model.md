@@ -177,11 +177,16 @@ equipment, and transient scan artifacts are instance-scoped evidence.
   operator-anchored root (with no symlink parents or targets, the installed
   plugin root forbidden for launcher-started MCP—direct CLI execution with
   `--allowed-root` does not supply `--forbid-write-root`—and atomic no-replace
-  creation for `create-layer`) after caller intent marker
-  `apply_authority = "operator"`, which the runtime checks only as a string.
-  The host must enforce operator confirmation (or CLI operator execution).
-  Writes also require trusted provenance, usable projected Config across
-  supplied `layer_paths`, and final precondition checks.
+  creation for `create-layer`) after explicit operator or configured authority.
+  Operator authority is the caller intent marker `apply_authority = "operator"`,
+  which the runtime checks only as a string; the host must enforce operator
+  confirmation for that marker (or CLI operator execution). Configured authority
+  comes from a trusted layer at or below the target layer's precedence (and not
+  later in source order at equal precedence) whose authority metadata sets
+  `config_migration_apply = "usable"` (migration apply) or
+  `config_authoring_plan = "usable"` (config apply). Writes also require
+  trusted provenance, usable projected Config across supplied `layer_paths`,
+  and final precondition checks.
 - Config runtime -> MCP surface: `mcp_tool_definitions()` and
   `call_mcp_tool()` expose typed parity for Config read, authoring,
   onboarding, migration-preview, migration-apply, and reviewed plan-artifact
