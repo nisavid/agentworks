@@ -43,10 +43,16 @@ claude plugin marketplace update agentworks
 claude plugin update agent-equipment-config@agentworks
 ```
 
-For local plugin development against a checkout, registering the checkout path
-with `claude plugin marketplace add <local-checkout-path>` loads the plugin
-files in place from that checkout at session start rather than from a cached
-copy.
+For local plugin development against a checkout, register the checkout path and
+install the plugin so Claude Code loads the plugin files in place from that
+checkout at session start rather than from a cached copy (if the `agentworks`
+marketplace is already registered from GitHub, remove or re-register it first
+to switch sources):
+
+```bash
+claude plugin marketplace add <local-checkout-path>
+claude plugin install agent-equipment-config@agentworks
+```
 
 ## MCP Runtime and Workspace-Aware Launcher
 

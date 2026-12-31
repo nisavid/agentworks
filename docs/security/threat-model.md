@@ -174,11 +174,13 @@ equipment, and transient scan artifacts are instance-scoped evidence.
   reviewed-plan gates, and source precondition checks.
 - Config runtime -> local filesystem: `migrate config apply` and `config apply`
   may write only eligible local `.toml` sources contained within the
-  operator-anchored root (with no symlink parents or targets, installed plugin
-  roots forbidden, and atomic no-replace creation for `create-layer`) after
-  caller intent marker `apply_authority = "operator"` paired with operator
-  confirmation (or CLI operator execution), trusted provenance, usable
-  projected Config across supplied `layer_paths`, and final precondition checks.
+  operator-anchored root (with no symlink parents or targets, the installed
+  plugin root forbidden for launcher-started MCP—direct CLI execution with
+  `--allowed-root` does not supply `--forbid-write-root`—and atomic no-replace
+  creation for `create-layer`) after caller intent marker
+  `apply_authority = "operator"` paired with operator confirmation (or CLI
+  operator execution), trusted provenance, usable projected Config across
+  supplied `layer_paths`, and final precondition checks.
 - Config runtime -> MCP surface: `mcp_tool_definitions()` and
   `call_mcp_tool()` expose typed parity for Config read, authoring,
   onboarding, migration-preview, migration-apply, and reviewed plan-artifact

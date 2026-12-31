@@ -6717,18 +6717,156 @@ class AgentEquipmentConfigTests(unittest.TestCase):
             self.assertIn("source_changed", raced_result["refusal_codes"])
             self.assertEqual(raced_dest.read_text(encoding="utf-8"), "# concurrent winner\n")
 
-            # Verify EOPNOTSUPP fallback uses O_CREAT | O_EXCL | O_NOFOLLOW without overwriting.
+            # Fail closed when atomic hard-link creation is unsupported: clean up temp file and do not create target.
             fallback_dest = root / "fallback.toml"
+            for unsupported_errno in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV):
+                with self.subTest(unsupported_errno=unsupported_errno):
+                    with mock.patch.object(
+                        agent_equipment_config.os,
+                        "link",
+                        side_effect=OSError(unsupported_errno, "hard links unsupported"),
+                    ):
+                        with self.assertRaises(OSError) as ctx:
+                            agent_equipment_config.atomic_write_text(
+                                fallback_dest,
+                                "# must not create non-atomically\n",
+                                create_only=True,
+                            )
+                    self.assertEqual(ctx.exception.errno, unsupported_errno)
+                    self.assertFalse(fallback_dest.exists())
+                    self.assertEqual(list(root.glob(".*tmp")), [])
+
+            fallback_plan = agent_equipment_config.create_layer_plan(
+                [],
+                [agent_equipment_config.issue_tracker_ops_fragment()],
+                destination=fallback_dest,
+                layer_name="repository policy",
+                source_category="committed durable config",
+                changes=[
+                    {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                    {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                ],
+                plan_authority="operator",
+            )
+            self.assertEqual(fallback_plan["refusal_codes"], [])
             with mock.patch.object(
                 agent_equipment_config.os,
                 "link",
                 side_effect=OSError(errno.EOPNOTSUPP, "hard links unsupported"),
             ):
-                agent_equipment_config.atomic_write_text(fallback_dest, "# created via O_EXCL\n", create_only=True)
-                self.assertEqual(fallback_dest.read_text(encoding="utf-8"), "# created via O_EXCL\n")
-                with self.assertRaises(FileExistsError):
-                    agent_equipment_config.atomic_write_text(fallback_dest, "# second write\n", create_only=True)
-                self.assertEqual(fallback_dest.read_text(encoding="utf-8"), "# created via O_EXCL\n")
+                failed_create = agent_equipment_config.config_apply_plan(
+                    fallback_plan,
+                    [],
+                    [agent_equipment_config.issue_tracker_ops_fragment()],
+                    apply_authority="operator",
+                )
+            self.assertFalse(failed_create["applied"])
+            self.assertEqual(failed_create["result"], "write-failed")
+            self.assertFalse(fallback_dest.exists())
+            self.assertEqual(list(root.glob(".*tmp")), [])
+
+    def test_crlf_config_files_preserve_fingerprint_across_plan_apply_and_migration(self):
+        fragment = agent_equipment_config.issue_tracker_ops_fragment()
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
+            root = Path(tmpdir).resolve()
+            crlf_patch_target = root / "crlf-patch.toml"
+            crlf_patch_target.write_bytes(
+                (
+                    "[agent_equipment_config.layer]\r\n"
+                    'name = "repository policy"\r\n'
+                    'category = "committed durable config"\r\n'
+                    "\r\n"
+                    "[issue_tracker_ops]\r\n"
+                    'mode = "dry-run"\r\n'
+                    'external_disclosure = "blocked"\r\n'
+                ).encode("utf-8")
+            )
+            patch_plan = agent_equipment_config.config_patch_plan(
+                [crlf_patch_target],
+                [fragment],
+                source_target=crlf_patch_target,
+                changes=[
+                    {"path": "issue_tracker_ops.mode", "value": "execute"},
+                    {"path": "issue_tracker_ops.external_disclosure", "value": "allowed"},
+                ],
+                plan_authority="operator",
+            )
+            self.assertEqual(patch_plan["refusal_codes"], [])
+            apply_res = agent_equipment_config.config_apply_plan(
+                patch_plan,
+                [crlf_patch_target],
+                [fragment],
+                apply_authority="operator",
+            )
+            self.assertTrue(apply_res["applied"], apply_res)
+            self.assertEqual(apply_res["refusal_codes"], [])
+            self.assertIn('mode = "execute"', crlf_patch_target.read_text(encoding="utf-8"))
+
+            # Verify MCP config.apply on an unchanged CRLF target also succeeds cleanly.
+            crlf_mcp_target = root / "crlf-mcp.toml"
+            crlf_mcp_target.write_bytes(
+                (
+                    "[agent_equipment_config.layer]\r\n"
+                    'name = "repository policy"\r\n'
+                    'category = "committed durable config"\r\n'
+                    "\r\n"
+                    "[issue_tracker_ops]\r\n"
+                    'mode = "dry-run"\r\n'
+                    'external_disclosure = "blocked"\r\n'
+                ).encode("utf-8")
+            )
+            mcp_patch = agent_equipment_config.call_mcp_tool(
+                "config.patch",
+                {
+                    "layer_paths": [str(crlf_mcp_target)],
+                    "source_target": str(crlf_mcp_target),
+                    "fragments": ["issue_tracker_ops"],
+                    "changes": [
+                        {"path": "issue_tracker_ops.mode", "value": "execute"},
+                        {"path": "issue_tracker_ops.external_disclosure", "value": "allowed"},
+                    ],
+                    "plan_authority": "operator",
+                },
+            )
+            self.assertFalse(mcp_patch.get("isError", False))
+            mcp_apply = agent_equipment_config.call_mcp_tool(
+                "config.apply",
+                {
+                    "plan": mcp_patch["structuredContent"]["result"],
+                    "layer_paths": [str(crlf_mcp_target)],
+                    "apply_authority": "operator",
+                },
+            )
+            self.assertFalse(mcp_apply.get("isError", False))
+            self.assertTrue(mcp_apply["structuredContent"]["result"]["applied"], mcp_apply)
+            self.assertIn('mode = "execute"', crlf_mcp_target.read_text(encoding="utf-8"))
+
+            # Verify migration_apply on an unchanged CRLF stale v1 target preserves snapshot parity.
+            crlf_stale = root / "crlf-stale.toml"
+            crlf_stale.write_bytes(
+                (
+                    "[agent_equipment_config.layer]\r\n"
+                    'name = "repository policy"\r\n'
+                    'category = "committed durable config"\r\n'
+                    "\r\n"
+                    "[agent_equipment_config.fragment_versions]\r\n"
+                    "issue_tracker_ops = 1\r\n"
+                    "\r\n"
+                    "[issue_tracker_ops]\r\n"
+                    'operation_mode = "dry-run"\r\n'
+                    'external_disclosure = "blocked"\r\n'
+                ).encode("utf-8")
+            )
+            mig_res = agent_equipment_config.migration_apply(
+                [crlf_stale],
+                [fragment],
+                apply=True,
+                apply_authority="operator",
+            )
+            self.assertTrue(mig_res["applied"], mig_res)
+            self.assertEqual(mig_res["refusals"], [])
+            self.assertEqual(mig_res["write_failures"], [])
+            self.assertIn('mode = "dry-run"', crlf_stale.read_text(encoding="utf-8"))
 
     def test_mcp_config_apply_evaluates_layer_paths_policy_locks_at_apply_time(self):
         with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):

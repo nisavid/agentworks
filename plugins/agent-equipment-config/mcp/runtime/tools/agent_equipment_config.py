@@ -1721,7 +1721,7 @@ def read_regular_text_no_follow(
             os.close(fd)
     finally:
         os.close(dir_fd)
-    return b"".join(chunks).decode("utf-8")
+    return b"".join(chunks).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def write_all_fd(fd: int, data: bytes) -> None:
@@ -1731,31 +1731,27 @@ def write_all_fd(fd: int, data: bytes) -> None:
         written += os.write(fd, view[written:])
 
 
-def create_exclusive_file_in_dir_fd(dir_fd: int, name: str, data: bytes, mode: int) -> None:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(name, flags, mode, dir_fd=dir_fd)
-    try:
-        os.fchmod(fd, mode)
-        write_all_fd(fd, data)
-        os.fsync(fd)
-    except BaseException:
-        os.close(fd)
-        try:
-            os.unlink(name, dir_fd=dir_fd)
-        except OSError:
-            pass
-        raise
-    else:
-        os.close(fd)
-
-
 def create_temp_file_in_dir_fd(dir_fd: int, filename: str, data: bytes, mode: int) -> str:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     for _ in range(16):
         candidate = f".{filename}.{os.urandom(12).hex()}.tmp"
         try:
-            create_exclusive_file_in_dir_fd(dir_fd, candidate, data, mode)
+            fd = os.open(candidate, flags, mode, dir_fd=dir_fd)
         except FileExistsError:
             continue
+        try:
+            os.fchmod(fd, mode)
+            write_all_fd(fd, data)
+            os.fsync(fd)
+        except BaseException:
+            os.close(fd)
+            try:
+                os.unlink(candidate, dir_fd=dir_fd)
+            except OSError:
+                pass
+            raise
+        else:
+            os.close(fd)
         return candidate
     raise OSError(errno.EEXIST, "could not create temporary file")
 
@@ -1783,19 +1779,7 @@ def atomic_write_text(
         if create_only:
             target_mode = 0o644 if mode is None else mode
             temp_name = create_temp_file_in_dir_fd(dir_fd, filename, data, target_mode)
-            try:
-                os.link(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-            except OSError as exc:
-                if exc.errno in {
-                    errno.EPERM,
-                    errno.EOPNOTSUPP,
-                    getattr(errno, "ENOTSUP", -1),
-                    errno.ENOSYS,
-                    errno.EXDEV,
-                }:
-                    create_exclusive_file_in_dir_fd(dir_fd, filename, data, target_mode)
-                else:
-                    raise
+            os.link(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         else:
             st = os.lstat(filename, dir_fd=dir_fd)
             if stat.S_ISLNK(st.st_mode):

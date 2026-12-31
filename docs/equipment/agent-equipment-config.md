@@ -623,11 +623,12 @@ any source mutation through its own audited path.
 A source write must have explicit intent, selected source target, reviewable
 diff or change set, provenance, applicable authority, schema and semantic
 validation, a clean Config Safety Status for the requested behavior, final
-source precondition checking, and audit records. Local write targets must end in
-`.toml`, stay inside the operator-anchored root (default resolved `Path.cwd()`,
-overridable on the CLI with `--allowed-root <dir>`, never overridable by MCP
-callers, and never targeting inside an installed plugin root), and traverse no
-symlink parents or target. Refusals must identify the source, category,
+source precondition checking, and audit records. Local write targets must end in `.toml`, stay inside the operator-anchored root
+(default resolved `Path.cwd()`, overridable on the CLI with
+`--allowed-root <dir>`, never overridable by MCP callers, and—for
+launcher-started MCP—never targeting inside the installed plugin root; direct
+CLI execution with `--allowed-root` set to an installed plugin directory does
+not supply `--forbid-write-root`), and traverse no symlink parents or target. Refusals must identify the source, category,
 namespace, authority evidence, and reason. A write must stop when it would cross
 source ownership, secret, authority, validation, or harness-support boundaries.
 
