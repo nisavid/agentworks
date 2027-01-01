@@ -8721,11 +8721,12 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
     if (root / ".git").exists():
         try:
             listed = subprocess.run(
-                ["git", "ls-files", "--", AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT],
+                ["git", "ls-files", "-z", "--", AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT],
                 cwd=root,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
+                encoding="utf-8",
+                errors="surrogateescape",
                 timeout=5,
                 check=False,
             )
@@ -8733,9 +8734,9 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
             listed = None
         if listed is not None and listed.returncode == 0:
             tracked_bytecode = sorted(
-                entry
-                for entry in listed.stdout.splitlines()
-                if "__pycache__" in Path(entry).parts or entry.endswith(".pyc")
+                entry.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="backslashreplace")
+                for entry in listed.stdout.split("\0")
+                if entry and ("__pycache__" in Path(entry).parts or entry.endswith(".pyc"))
             )
             if tracked_bytecode:
                 results.append(

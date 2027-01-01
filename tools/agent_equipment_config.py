@@ -4124,7 +4124,7 @@ def config_patch_plan(
     return authoring_plan_artifact(
         operation="config patch",
         plan_kind="patch-layer",
-        source_target=Path(target_layer.path),
+        source_target=source_target,
         source_category=target_layer.category,
         source_identity=authoring_source_identity(target_layer),
         precondition_fingerprint=source_fingerprint(snapshot) if snapshot is not None else None,

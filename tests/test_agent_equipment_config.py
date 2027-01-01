@@ -8235,3 +8235,83 @@ class AgentEquipmentConfigTests(unittest.TestCase):
             )
             self.assertTrue(ok_apply["applied"])
             self.assertTrue(allowed_dest.is_file())
+
+    def test_config_patch_stores_caller_source_target_when_layer_contains_dotdot(self):
+        with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
+            root = Path(tmpdir).resolve()
+            (root / "sub").mkdir()
+            repo_layer = root / "repo.toml"
+            repo_layer.write_text(
+                "\n".join(
+                    [
+                        "[agent_equipment_config.layer]",
+                        'name = "repository policy"',
+                        'category = "committed durable config"',
+                        "",
+                        "[issue_tracker_ops]",
+                        'mode = "dry-run"',
+                        'external_disclosure = "allowed"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            plan_text = agent_equipment_config.run(
+                [
+                    "config",
+                    "patch",
+                    "--layer",
+                    "sub/../repo.toml",
+                    "--source-target",
+                    "repo.toml",
+                    "--issue-tracker-ops",
+                    "--set",
+                    "issue_tracker_ops.external_disclosure=blocked",
+                    "--plan-authority",
+                    "operator",
+                ],
+                stdout_text=True,
+            )
+            plan = json.loads(plan_text)
+            self.assertEqual(plan["refusal_codes"], [])
+            # Preserves caller's validated relative target rather than sub/../repo.toml or an absolute path.
+            self.assertEqual(plan["source_target"], "repo.toml")
+
+            apply_result = json.loads(
+                agent_equipment_config.run(
+                    [
+                        "config",
+                        "apply",
+                        "--plan",
+                        "-",
+                        "--apply-authority",
+                        "operator",
+                    ],
+                    stdin=io.StringIO(plan_text),
+                    stdout_text=True,
+                )
+            )
+            self.assertTrue(apply_result["applied"])
+            self.assertIn('external_disclosure = "blocked"', repo_layer.read_text(encoding="utf-8"))
+
+            # A source_target containing '..' is still refused.
+            dotdot_plan = json.loads(
+                agent_equipment_config.run(
+                    [
+                        "config",
+                        "patch",
+                        "--layer",
+                        "repo.toml",
+                        "--source-target",
+                        "sub/../repo.toml",
+                        "--issue-tracker-ops",
+                        "--set",
+                        "issue_tracker_ops.mode=dry-run",
+                        "--plan-authority",
+                        "operator",
+                    ],
+                    stdout_text=True,
+                )
+            )
+            self.assertIn("ownership_boundary_violation", dotdot_plan["refusal_codes"])

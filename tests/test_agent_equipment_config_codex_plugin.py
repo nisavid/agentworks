@@ -389,6 +389,48 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             results,
         )
 
+    def test_validator_rejects_tracked_non_ascii_and_non_utf8_pyc_missing_from_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_valid_plugin_fixture(root)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True, timeout=10)
+            tracked_pyc = root / PLUGIN_ROOT / "skills/café/cache.pyc"
+            tracked_pyc.parent.mkdir(parents=True, exist_ok=True)
+            tracked_pyc.write_bytes(b"cache")
+            subprocess.run(
+                ["git", "add", "-f", "--", tracked_pyc.relative_to(root).as_posix()],
+                cwd=root,
+                check=True,
+                timeout=10,
+            )
+            tracked_pyc.unlink()
+
+            results = validator.validate_agent_equipment_config_codex_plugin(root)
+            tracked_failures = [
+                r for r in results if not r.ok and r.name == "agent_equipment_config_codex_plugin:pycache:tracked"
+            ]
+            self.assertEqual(len(tracked_failures), 1, results)
+            self.assertIn("skills/café/cache.pyc", tracked_failures[0].detail)
+            tracked_failures[0].detail.encode("utf-8")
+
+            # Non-UTF-8 tracked bytecode paths decoded with surrogateescape must not crash validation or printing.
+            fake_completed = subprocess.CompletedProcess(
+                args=["git", "ls-files", "-z", "--", str(PLUGIN_ROOT)],
+                returncode=0,
+                stdout=f"{PLUGIN_ROOT.as_posix()}/skills/bad-\udcff/cache.pyc\0",
+                stderr="",
+            )
+            with mock.patch.object(validator.subprocess, "run", return_value=fake_completed):
+                surrogate_results = validator.validate_agent_equipment_config_codex_plugin(root)
+            surrogate_failures = [
+                r
+                for r in surrogate_results
+                if not r.ok and r.name == "agent_equipment_config_codex_plugin:pycache:tracked"
+            ]
+            self.assertEqual(len(surrogate_failures), 1, surrogate_results)
+            encoded = surrogate_failures[0].detail.encode("utf-8")
+            self.assertIn(b"\\xff/cache.pyc", encoded)
+
     def test_validator_rejects_stale_manifest_metadata_shape(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
