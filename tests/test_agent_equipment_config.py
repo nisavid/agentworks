@@ -7891,28 +7891,23 @@ class AgentEquipmentConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir, contextlib.chdir(tmpdir):
             root = Path(tmpdir).resolve()
             mismatch_dest = root / "mismatch.toml"
-            real_lstat = agent_equipment_config.os.lstat
+            real_link = agent_equipment_config.os.link
+            link_kwargs: list[dict[str, object]] = []
 
-            def mismatched_lstat(path, *, dir_fd=None):
-                st = real_lstat(path, dir_fd=dir_fd)
-                if dir_fd is not None and path == mismatch_dest.name:
-                    return agent_equipment_config.os.stat_result(
-                        (
-                            st.st_mode,
-                            st.st_ino + 1,
-                            st.st_dev,
-                            st.st_nlink,
-                            st.st_uid,
-                            st.st_gid,
-                            st.st_size,
-                            st.st_atime,
-                            st.st_mtime,
-                            st.st_ctime,
-                        )
-                    )
-                return st
+            def concurrent_replace_after_link(src, dst, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True):
+                link_kwargs.append({"follow_symlinks": follow_symlinks})
+                real_link(
+                    src,
+                    dst,
+                    src_dir_fd=src_dir_fd,
+                    dst_dir_fd=dst_dir_fd,
+                    follow_symlinks=follow_symlinks,
+                )
+                replacement = root / "concurrent-writer.tmp"
+                replacement.write_text("# concurrent save\n", encoding="utf-8")
+                replacement.replace(mismatch_dest)
 
-            with mock.patch.object(agent_equipment_config.os, "lstat", side_effect=mismatched_lstat):
+            with mock.patch.object(agent_equipment_config.os, "link", side_effect=concurrent_replace_after_link):
                 with self.assertRaises(agent_equipment_config.ConfigError) as ctx:
                     agent_equipment_config.atomic_write_text(
                         mismatch_dest,
@@ -7921,7 +7916,9 @@ class AgentEquipmentConfigTests(unittest.TestCase):
                         allowed_root=root,
                     )
             self.assertIn("inode mismatch", str(ctx.exception))
-            self.assertFalse(mismatch_dest.exists())
+            self.assertEqual(link_kwargs, [{"follow_symlinks": False}])
+            self.assertTrue(mismatch_dest.exists())
+            self.assertEqual(mismatch_dest.read_text(encoding="utf-8"), "# concurrent save\n")
             self.assertEqual(list(root.glob(".*tmp")), [])
 
             # Suppress temp unlink OSError after successful link and always close dir_fd.

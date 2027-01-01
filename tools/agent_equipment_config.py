@@ -1791,7 +1791,7 @@ def atomic_write_text(
                 temp_name, temp_fd = create_temp_file_in_dir_fd(dir_fd, data, target_mode)
                 expected_stat = os.fstat(temp_fd)
                 try:
-                    os.link(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                    os.link(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
                 except OSError as exc:
                     if exc.errno in HARD_LINK_UNSUPPORTED_ERRNOS:
                         raise OSError(
@@ -1801,10 +1801,6 @@ def atomic_write_text(
                     raise
                 linked_stat = os.lstat(filename, dir_fd=dir_fd)
                 if (linked_stat.st_dev, linked_stat.st_ino) != (expected_stat.st_dev, expected_stat.st_ino):
-                    try:
-                        os.unlink(filename, dir_fd=dir_fd)
-                    except OSError:
-                        pass
                     raise ConfigError("atomic create-layer target inode mismatch after hard link")
             else:
                 st = os.lstat(filename, dir_fd=dir_fd)
