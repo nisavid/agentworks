@@ -238,25 +238,36 @@ plugin and MCP server version (verified by AST), deferring portable root
     rejecting arbitrary extra keys (`hooks`, `mcpServers`, `commands`,
     `strict`) or unreviewed plugin records.
 - **Per-harness hook boundary and write-target containment:** Claude Code loads
-  `hooks/hooks.json` (`"${CLAUDE_PLUGIN_ROOT}/hooks/config_write_guard.py"`)
+  `hooks/hooks.json` (`"${CLAUDE_PLUGIN_ROOT}/hooks/config_write_guard.py" --host claude-code`)
   and Codex loads `.codex-plugin/hooks.json`
-  (`"${PLUGIN_ROOT}/hooks/config_write_guard.py"`), so each harness resolves
-  only its own plugin root variable. `hooks/config_write_guard.py` matches both
-  bare (`mcp__agent-equipment-config__...`) and Claude Code plugin-scoped
+  (`"${PLUGIN_ROOT}/hooks/config_write_guard.py" --host codex`), so each harness
+  resolves only its own plugin root variable and identifies itself explicitly
+  via `--host`. `hooks/config_write_guard.py` matches both bare
+  (`mcp__agent-equipment-config__...`) and Claude Code plugin-scoped
   (`mcp__plugin_agent-equipment-config_agent-equipment-config__...`) local-write
   MCP tool names while ignoring unrelated and lookalike servers. It reads stdin
-  as raw bytes, decodes UTF-8 explicitly, fails closed with
-  `permissionDecision: "deny"` on any input/runtime error or when caller intent
-  marker `apply_authority = "operator"` is absent, and returns
-  `permissionDecision: "ask"` naming the tool and target/operation when
-  `apply_authority = "operator"` is present so operator confirmation gates the
-  write. Inside the runtime, local write surfaces enforce `.toml` write-target
-  containment under an operator-anchored root without traversing or targeting
-  symlinks, atomic no-replace creation for `create-layer`, and optional
-  `layer_paths` evaluation on `config.apply`. Harnesses without a verified
-  `PreToolUse` plugin hook surface (such as Antigravity and Pi) do not claim
-  hook execution and continue to rely on host tool approval controls alongside
-  the runtime's checks.
+  as raw bytes, decodes UTF-8 explicitly, and fails closed with
+  `permissionDecision: "deny"` on any input/runtime error, leading or trailing
+  whitespace, over-length targets, disallowed characters, `migrate.config_apply`
+  calls exceeding the 8-layer (`LAYER_PRECEDENCE`) MCP guard limit (directing to
+  the direct bundled CLI with the full layer set), missing
+  `apply_authority = "operator"`, or any host other than `--host claude-code`.
+  Under `--host claude-code`, when `apply_authority = "operator"` is present and
+  inputs are valid, it returns `permissionDecision: "ask"` naming the tool,
+  target or full numbered `layer_paths`, supplied count, and an omitted-layers
+  warning so Claude Code prompts the operator for confirmation; under
+  `--host codex` (or an unidentified host), it emits `permissionDecision: "deny"`
+  and routes local writes to the direct bundled CLI. Inside the runtime, local
+  write surfaces open the canonical write root component-by-component with
+  `O_NOFOLLOW`, retain the verified `root_fd` across validation, existence
+  checks, reads, and atomic writes (accepting verified root aliases without
+  following in-root symlinks), enforce `.toml` containment under the
+  operator-anchored root, use atomic no-replace creation for `create-layer`, and
+  evaluate optional `layer_paths` on `config.apply`. Harnesses without an
+  interactive `PreToolUse` `"ask"` hook surface (including Codex, Antigravity,
+  and Pi) do not rely on hook `"ask"` prompts and route local writes through the
+  direct bundled CLI or host tool approval controls alongside the runtime's
+  checks.
 
 ### Security Analysis Rationale (#223)
 

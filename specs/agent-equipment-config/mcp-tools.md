@@ -35,13 +35,19 @@ with Python `-I -S -B`, `--allowed-root <initial_cwd>`,
 keeps MCP local writes anchored to `initial_cwd` (never re-anchoring writes to
 an optional `AGENTWORKS_ROOT` checkout) and refuses any write targeting inside
 the installed plugin root (`ownership_boundary_violation`). Its `PreToolUse` guard hook (`hooks/hooks.json` for Claude
-Code using `${CLAUDE_PLUGIN_ROOT}`, `.codex-plugin/hooks.json` for Codex using
-`${PLUGIN_ROOT}`, and `hooks/config_write_guard.py`) matches bare and Claude
-Code plugin-scoped MCP server names, denies `config.apply` and
-`migrate.config_apply` calls missing the caller intent marker
-`apply_authority = "operator"` (or malformed/non-UTF-8 input), and returns
-`permissionDecision: "ask"` when it is present so the harness prompts the
-operator for confirmation. Refresh the snapshot with
+Code using `${CLAUDE_PLUGIN_ROOT}` and `--host claude-code`,
+`.codex-plugin/hooks.json` for Codex using `${PLUGIN_ROOT}` and
+`--host codex`, and `hooks/config_write_guard.py`) matches bare and Claude
+Code plugin-scoped MCP server names. On Claude Code, it denies `config.apply`
+and `migrate.config_apply` calls missing the caller intent marker
+`apply_authority = "operator"`, malformed/non-UTF-8 input, boundary
+whitespace, disallowed characters, or `migrate.config_apply` calls exceeding
+the 8-layer (`LAYER_PRECEDENCE`) MCP guard limit (directing operators to run
+`migrate config apply` through the direct bundled CLI with the full layer
+set), and returns `permissionDecision: "ask"` (listing every supplied
+`layer_paths` entry numbered in full and warning that omitted policy layers
+remain unchecked) when valid. On Codex (and any unidentified host), it denies
+matched MCP local-write calls and routes operators to the direct bundled CLI. Refresh the snapshot with
 `tools/build_agent_equipment_config_plugin.py` when canonical sources change;
 repository validation enforces byte parity, clean runtime directories, and
 `SERVER_VERSION` AST parity. For installs that run from a cached plugin copy
@@ -237,7 +243,10 @@ Classification: local write. Auth source: caller intent marker
 source rewrite. Approval requirements: explicit operator or host approval
 before the mutation-capable call (`apply_authority = "operator"` is a caller
 intent marker; actual write authorization comes from operator confirmation such
-as the guard hook's `"ask"` prompt or direct CLI operator execution).
+as Claude Code's guard hook `"ask"` prompt or direct CLI operator execution;
+Codex's guard hook denies MCP local writes and routes them to the direct
+bundled CLI, and MCP `migrate.config_apply` calls with more than 8
+`layer_paths` also route to the direct bundled CLI with the full layer set).
 
 Mutation gate: eligible source category, trusted provenance, write-target
 containment (`.toml` under the operator-anchored root with no `..` path
@@ -710,7 +719,9 @@ Approval requirements: the MCP tool metadata requires explicit
 operator/harness approval before the call because the call is mutation-capable
 (`apply_authority` is a caller intent marker, not standalone operator
 authority; actual write authorization comes from operator confirmation such as
-the guard hook's `"ask"` prompt or direct CLI operator execution).
+Claude Code's guard hook `"ask"` prompt or direct CLI operator execution;
+Codex's guard hook denies MCP local writes and routes them to the direct
+bundled CLI).
 Mutation gate: reviewed plan artifact schema, implemented plan kind, eligible
 source category, trusted provenance, write-target containment (`.toml` under
 the operator-anchored root with no `..` path segments and no symlink between

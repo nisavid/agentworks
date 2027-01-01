@@ -196,10 +196,11 @@ equipment, and transient scan artifacts are instance-scoped evidence.
   onboarding, migration-preview, migration-apply, and reviewed plan-artifact
   apply operations. Controls include closed-world input schemas, read/write
   classification, caller intent marker `apply_authority` paired with operator
-  confirmation (such as the `PreToolUse` guard hook's `"ask"` prompt),
-  operator-anchored write-target containment, apply-time `layer_paths` policy
-  evaluation, reviewed-plan-only `config.apply` input, and CLI-equivalent
-  redaction.
+  confirmation (such as Claude Code's `PreToolUse` guard hook `"ask"` prompt;
+  Codex's hook denies MCP local writes and routes them to the direct bundled
+  CLI), operator-anchored write-target containment, apply-time `layer_paths`
+  policy evaluation, reviewed-plan-only `config.apply` input, and
+  CLI-equivalent redaction.
 - Agent or operator -> Issue Tracker Ops -> GitHub Issues: adapter commands
   construct JSON requests and invoke `gh api` only for explicit execute mode.
   Controls include dry-run defaults, argument-list subprocess invocation,

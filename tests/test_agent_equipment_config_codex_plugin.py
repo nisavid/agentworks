@@ -709,14 +709,15 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             self.assertEqual(launcher.stdout, "")
             self.assertEqual(launcher.stderr, "")
 
-            for hooks_rel, placeholder, env_key in (
-                ("hooks/hooks.json", "${CLAUDE_PLUGIN_ROOT}", "CLAUDE_PLUGIN_ROOT"),
-                (".codex-plugin/hooks.json", "${PLUGIN_ROOT}", "PLUGIN_ROOT"),
+            for hooks_rel, placeholder, env_key, expected_host_flag, asks_on_operator in (
+                ("hooks/hooks.json", "${CLAUDE_PLUGIN_ROOT}", "CLAUDE_PLUGIN_ROOT", "--host claude-code", True),
+                (".codex-plugin/hooks.json", "${PLUGIN_ROOT}", "PLUGIN_ROOT", "--host codex", False),
             ):
                 hooks = json.loads((plugin_root / hooks_rel).read_text(encoding="utf-8"))
                 hook_entry = hooks["hooks"]["PreToolUse"][0]["hooks"][0]
                 command = hook_entry["command"]
                 self.assertIn(placeholder, command)
+                self.assertIn(expected_host_flag, command)
                 self.assertIn("timeout -k 1 5", command)
                 self.assertIn("exit 2", command)
                 self.assertEqual(hook_entry["timeout"], 10)
@@ -751,8 +752,11 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
                         self.assertEqual(guard.returncode, 0, guard.stderr)
                         self.assertEqual(guard.stderr, "")
                         hook_output = json.loads(guard.stdout)["hookSpecificOutput"]
-                        if authority is None:
+                        if authority is None or not asks_on_operator:
                             self.assertEqual(hook_output["permissionDecision"], "deny")
+                            if not asks_on_operator:
+                                self.assertIn("Codex", hook_output["permissionDecisionReason"])
+                                self.assertIn("direct bundled CLI", hook_output["permissionDecisionReason"])
                         else:
                             self.assertEqual(hook_output["permissionDecision"], "ask")
                             self.assertIn("config.apply", hook_output["permissionDecisionReason"])
@@ -811,7 +815,7 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
                     self.assertTrue(results)
                     self.assertTrue(all(not result.ok and result.detail == expected_detail for result in results))
                     args, kwargs = probe.call_args
-                    self.assertEqual(args[0], [sys.executable, "-I", "-S", "-c", validator.REVIEWED_GUARD_SOURCE])
+                    self.assertEqual(args[0][:5], [sys.executable, "-I", "-S", "-c", validator.REVIEWED_GUARD_SOURCE])
                     self.assertEqual(kwargs["env"], {})
                     self.assertEqual(kwargs["timeout"], 5)
                     self.assertEqual(
@@ -826,8 +830,8 @@ class AgentEquipmentConfigCodexPluginValidationTests(unittest.TestCase):
             guard_text = guard_path.read_text(encoding="utf-8")
             guard_path.write_text(
                 guard_text.replace(
-                    "        decision = evaluate(payload)\n",
-                    "        while True:\n            print(\"x\")\n        decision = evaluate(payload)\n",
+                    "        decision = evaluate(payload, host=host)\n",
+                    "        while True:\n            print(\"x\")\n        decision = evaluate(payload, host=host)\n",
                 ),
                 encoding="utf-8",
             )
@@ -2676,19 +2680,22 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
             (decoy / "hooks/config_write_guard.py").write_text(
                 f"from pathlib import Path\nPath({str(decoy_sentinel)!r}).touch()\n", encoding="utf-8",
             )
-            for hooks_rel, env_vars in (
+            for hooks_rel, env_vars, operator_decision in (
                 (
                     ".codex-plugin/hooks.json",
                     {"PLUGIN_ROOT": str(installed), "CLAUDE_PLUGIN_ROOT": str(decoy)},
+                    "deny",
                 ),
                 (
                     "hooks/hooks.json",
                     {"CLAUDE_PLUGIN_ROOT": str(installed), "PLUGIN_ROOT": str(decoy)},
+                    "ask",
                 ),
             ):
                 hooks = json.loads((installed / hooks_rel).read_text(encoding="utf-8"))
                 command = hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
                 for payload, expected_decision in cases:
+                    effective_expected = operator_decision if expected_decision == "ask" else expected_decision
                     with self.subTest(hooks_rel=hooks_rel, payload=payload):
                         encoded = json.dumps(payload) if isinstance(payload, dict) else payload
                         result = subprocess.run(
@@ -2706,7 +2713,7 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                         self.assertEqual(result.stderr, "")
                         self.assertEqual(
                             json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"],
-                            expected_decision,
+                            effective_expected,
                         )
 
     def load_hook(self):
@@ -2720,7 +2727,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                 "hook_event_name": "PreToolUse",
                 "tool_name": "mcp__agent_equipment_config__config.apply",
                 "tool_input": {"plan": {"actions": []}},
-            }
+            },
+            host="claude-code",
         )
 
         self.assertEqual(
@@ -2747,7 +2755,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                         "hook_event_name": "PreToolUse",
                         "tool_name": tool_name,
                         "tool_input": {},
-                    }
+                    },
+                    host="claude-code",
                 )
 
                 self.assertEqual(
@@ -2765,7 +2774,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                         "hook_event_name": "PreToolUse",
                         "tool_name": "mcp__agent_equipment_config__config_apply",
                         "tool_input": {"apply_authority": value},
-                    }
+                    },
+                    host="claude-code",
                 )
 
                 self.assertEqual(
@@ -2784,14 +2794,16 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                     "apply_authority": "operator",
                     "plan": {"plan_kind": "patch-layer", "source_target": "config/agent-equipment.toml"},
                 },
-            }
+            },
+            host="claude-code",
         )
         ignored = hook.evaluate(
             {
                 "hook_event_name": "PreToolUse",
                 "tool_name": "mcp__other_server__config.apply",
                 "tool_input": {},
-            }
+            },
+            host="claude-code",
         )
 
         self.assertIsNotNone(asked)
@@ -2822,7 +2834,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                         "hook_event_name": "PreToolUse",
                         "tool_name": tool_name,
                         "tool_input": {},
-                    }
+                    },
+                    host="claude-code",
                 )
                 self.assertEqual("deny", denied["hookSpecificOutput"]["permissionDecision"])
                 asked = hook.evaluate(
@@ -2830,7 +2843,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                         "hook_event_name": "PreToolUse",
                         "tool_name": tool_name,
                         "tool_input": {"apply_authority": "operator"},
-                    }
+                    },
+                    host="claude-code",
                 )
                 self.assertEqual("ask", asked["hookSpecificOutput"]["permissionDecision"])
 
@@ -2848,7 +2862,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                             "hook_event_name": "PreToolUse",
                             "tool_name": non_matching,
                             "tool_input": {},
-                        }
+                        },
+                        host="claude-code",
                     )
                 )
 
@@ -3004,7 +3019,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                     "apply_authority": "operator",
                     "plan": {"plan_kind": "\x00\x01", "source_target": "\x00\x01"},
                 },
-            }
+            },
+            host="claude-code",
         )
         self.assertIsNotNone(control_only_denied)
         self.assertEqual("deny", control_only_denied["hookSpecificOutput"]["permissionDecision"])
@@ -3026,11 +3042,12 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                         "hook_event_name": "PreToolUse",
                         "tool_name": "mcp__agent_equipment_config__config.apply",
                         "tool_input": tool_input,
-                    }
+                    },
+                    host="claude-code",
                 )
                 self.assertEqual("ask", decision["hookSpecificOutput"]["permissionDecision"])
                 self.assertIn(
-                    "no policy layers supplied; locks in other layers not checked",
+                    "no layer_paths supplied; locks in other layers not checked",
                     decision["hookSpecificOutput"]["permissionDecisionReason"],
                 )
 
@@ -3041,12 +3058,16 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                 "tool_input": {
                     "apply_authority": "operator",
                     "plan": {"plan_kind": "patch-layer", "source_target": "local.toml"},
-                    "layer_paths": ["repo.toml", "local.toml"],
+                    "layer_paths": ["local.toml"],
                 },
-            }
+            },
+            host="claude-code",
         )
         self.assertEqual("ask", with_layers["hookSpecificOutput"]["permissionDecision"])
-        self.assertIn("policy_layers=2", with_layers["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIn(
+            "supplied_layer_paths=1; omitted policy layers remain unchecked",
+            with_layers["hookSpecificOutput"]["permissionDecisionReason"],
+        )
 
         mig_five = hook.evaluate(
             {
@@ -3056,13 +3077,17 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                     "apply_authority": "operator",
                     "layer_paths": [f"layer{i}.toml" for i in range(5)],
                 },
-            }
+            },
+            host="claude-code",
         )
         self.assertEqual("ask", mig_five["hookSpecificOutput"]["permissionDecision"])
         reason = mig_five["hookSpecificOutput"]["permissionDecisionReason"]
-        self.assertIn("targets=5", reason)
+        self.assertIn("supplied_layer_paths=5", reason)
+        self.assertIn("any eligible stale file among them may be rewritten", reason)
+        self.assertIn("omitted policy layers remain unchecked", reason)
+        self.assertNotIn("targets", reason)
         for i in range(5):
-            self.assertIn(f"layer{i}.toml", reason)
+            self.assertIn(f"{i + 1}. layer{i}.toml", reason)
 
     def test_hook_denies_overlength_targets_disallowed_unicode_and_excess_migration_layers(self):
         hook = self.load_hook()
@@ -3078,7 +3103,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                     "apply_authority": "operator",
                     "plan": {"plan_kind": "patch-layer", "source_target": target_200},
                 },
-            }
+            },
+            host="claude-code",
         )
         self.assertEqual("ask", ok_200["hookSpecificOutput"]["permissionDecision"])
 
@@ -3092,7 +3118,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                             "apply_authority": "operator",
                             "plan": {"plan_kind": "patch-layer", "source_target": bad_target},
                         },
-                    }
+                    },
+                    host="claude-code",
                 )
                 self.assertEqual("deny", denied["hookSpecificOutput"]["permissionDecision"])
                 self.assertIn("exceeds maximum length", denied["hookSpecificOutput"]["permissionDecisionReason"])
@@ -3105,7 +3132,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                     "apply_authority": "operator",
                     "plan": {"plan_kind": "k" * 65, "source_target": "local.toml"},
                 },
-            }
+            },
+            host="claude-code",
         )
         self.assertEqual("deny", denied_kind["hookSpecificOutput"]["permissionDecision"])
 
@@ -3128,7 +3156,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                             "apply_authority": "operator",
                             "plan": {"plan_kind": "patch-layer", "source_target": bad_text},
                         },
-                    }
+                    },
+                    host="claude-code",
                 )
                 self.assertEqual("deny", denied["hookSpecificOutput"]["permissionDecision"])
                 self.assertIn("disallowed", denied["hookSpecificOutput"]["permissionDecisionReason"])
@@ -3142,7 +3171,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                             "apply_authority": "operator",
                             "layer_paths": [bad_text],
                         },
-                    }
+                    },
+                    host="claude-code",
                 )
                 self.assertEqual("deny", denied_mig["hookSpecificOutput"]["permissionDecision"])
                 self.assertIn("disallowed", denied_mig["hookSpecificOutput"]["permissionDecisionReason"])
@@ -3155,7 +3185,8 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                     "apply_authority": "operator",
                     "layer_paths": ["a" * 196 + ".toml"],
                 },
-            }
+            },
+            host="claude-code",
         )
         self.assertEqual("deny", denied_mig_len["hookSpecificOutput"]["permissionDecision"])
         self.assertIn("exceeds maximum length", denied_mig_len["hookSpecificOutput"]["permissionDecisionReason"])
@@ -3166,12 +3197,16 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                 "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
                 "tool_input": {
                     "apply_authority": "operator",
-                    "layer_paths": [f"layer{i}.toml" for i in range(6)],
+                    "layer_paths": [f"layer{i}.toml" for i in range(9)],
                 },
-            }
+            },
+            host="claude-code",
         )
         self.assertEqual("deny", denied_mig_count["hookSpecificOutput"]["permissionDecision"])
-        self.assertIn("maximum 5", denied_mig_count["hookSpecificOutput"]["permissionDecisionReason"])
+        mig_count_reason = denied_mig_count["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("exceeds the 8-layer MCP guard limit", mig_count_reason)
+        self.assertIn("direct bundled CLI", mig_count_reason)
+        self.assertIn("full layer set", mig_count_reason)
 
         denied_apply_layer_entry = hook.evaluate(
             {
@@ -3182,9 +3217,245 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                     "plan": {"plan_kind": "patch-layer", "source_target": "local.toml"},
                     "layer_paths": ["repo\u200b.toml"],
                 },
-            }
+            },
+            host="claude-code",
         )
         self.assertEqual("deny", denied_apply_layer_entry["hookSpecificOutput"]["permissionDecision"])
+
+    def test_hook_positive_host_identification_and_manifest_flags(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        guard_script = repo_root / HOOK_PATH
+
+        claude_hooks = json.loads((repo_root / PLUGIN_ROOT / "hooks/hooks.json").read_text(encoding="utf-8"))
+        codex_hooks = json.loads((repo_root / PLUGIN_ROOT / ".codex-plugin/hooks.json").read_text(encoding="utf-8"))
+        self.assertIn(
+            '"${CLAUDE_PLUGIN_ROOT}/hooks/config_write_guard.py" --host claude-code',
+            claude_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        )
+        self.assertIn(
+            '"${PLUGIN_ROOT}/hooks/config_write_guard.py" --host codex',
+            codex_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        )
+
+        payloads = [
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__config.apply",
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "plan": {"plan_kind": "patch-layer", "source_target": "repo.toml"},
+                },
+            },
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "layer_paths": ["repo.toml"],
+                },
+            },
+        ]
+        cli_cases = [
+            ("claude_code_asks", ["--host", "claude-code"], "ask", None),
+            ("codex_denies", ["--host", "codex"], "deny", "Codex"),
+            ("missing_host_denies", [], "deny", "unidentified host"),
+            ("unknown_host_denies", ["--host", "cursor"], "deny", "unidentified host"),
+            ("extra_args_denies", ["--host", "claude-code", "--extra"], "deny", "unidentified host"),
+            ("equals_syntax_denies", ["--host=claude-code"], "deny", "unidentified host"),
+        ]
+        for payload in payloads:
+            for label, cli_args, expected_decision, expected_substring in cli_cases:
+                with self.subTest(tool=payload["tool_name"], label=label):
+                    res = subprocess.run(
+                        [sys.executable, "-I", "-S", "-B", str(guard_script), *cli_args],
+                        input=json.dumps(payload),
+                        text=True,
+                        # Ambient env variables must never grant claude-code identity.
+                        env={"CLAUDE_PLUGIN_ROOT": "/fake/claude", "PLUGIN_ROOT": "/fake/codex"},
+                        capture_output=True,
+                        timeout=10,
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual(res.stderr, "")
+                    hook_output = json.loads(res.stdout)["hookSpecificOutput"]
+                    self.assertEqual(hook_output["permissionDecision"], expected_decision)
+                    if expected_substring is not None:
+                        self.assertIn(expected_substring, hook_output["permissionDecisionReason"])
+                        self.assertIn("direct bundled CLI", hook_output["permissionDecisionReason"])
+
+    def test_hook_denies_boundary_whitespace_in_targets_and_layer_paths(self):
+        hook = self.load_hook()
+
+        for bad_target in (" repo.toml", "repo.toml ", "  repo.toml  ", "   "):
+            with self.subTest(tool="config.apply", target=bad_target):
+                denied = hook.evaluate(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "mcp__agent_equipment_config__config.apply",
+                        "tool_input": {
+                            "apply_authority": "operator",
+                            "plan": {"plan_kind": "patch-layer", "source_target": bad_target},
+                        },
+                    },
+                    host="claude-code",
+                )
+                self.assertEqual("deny", denied["hookSpecificOutput"]["permissionDecision"])
+                self.assertIn("leading or trailing whitespace", denied["hookSpecificOutput"]["permissionDecisionReason"])
+
+            with self.subTest(tool="config.apply.layer_paths", target=bad_target):
+                denied_lp = hook.evaluate(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "mcp__agent_equipment_config__config.apply",
+                        "tool_input": {
+                            "apply_authority": "operator",
+                            "plan": {"plan_kind": "patch-layer", "source_target": "local.toml"},
+                            "layer_paths": [bad_target],
+                        },
+                    },
+                    host="claude-code",
+                )
+                self.assertEqual("deny", denied_lp["hookSpecificOutput"]["permissionDecision"])
+                self.assertIn("leading or trailing whitespace", denied_lp["hookSpecificOutput"]["permissionDecisionReason"])
+
+            with self.subTest(tool="migrate.config_apply", target=bad_target):
+                denied_mig = hook.evaluate(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                        "tool_input": {
+                            "apply_authority": "operator",
+                            "layer_paths": [bad_target],
+                        },
+                    },
+                    host="claude-code",
+                )
+                self.assertEqual("deny", denied_mig["hookSpecificOutput"]["permissionDecision"])
+                self.assertIn("leading or trailing whitespace", denied_mig["hookSpecificOutput"]["permissionDecisionReason"])
+
+        # Internal whitespace remains valid.
+        ok_internal = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__config.apply",
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "plan": {"plan_kind": "patch-layer", "source_target": "my dir/repo.toml"},
+                    "layer_paths": ["my dir/policy.toml"],
+                },
+            },
+            host="claude-code",
+        )
+        self.assertEqual("ask", ok_internal["hookSpecificOutput"]["permissionDecision"])
+
+    def test_hook_migration_eight_layer_limit_full_numbered_disclosure_and_cli_fallback(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        guard_script = repo_root / HOOK_PATH
+        hook = self.load_hook()
+
+        self.assertEqual(hook.MAX_MIGRATION_LAYER_PATHS, len(validator.agent_equipment_config.LAYER_PRECEDENCE))
+        self.assertEqual(hook.MAX_MIGRATION_LAYER_PATHS, 8)
+
+        # 6 layers -> ask with every path listed numbered, no "targets", and omitted-layers warning.
+        six_layers = [f"dir/layer_{i}.toml" for i in range(6)]
+        six_decision = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                "tool_input": {"apply_authority": "operator", "layer_paths": six_layers},
+            },
+            host="claude-code",
+        )
+        self.assertEqual("ask", six_decision["hookSpecificOutput"]["permissionDecision"])
+        six_reason = six_decision["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("supplied_layer_paths=6", six_reason)
+        self.assertIn("any eligible stale file among them may be rewritten", six_reason)
+        self.assertIn("omitted policy layers remain unchecked", six_reason)
+        self.assertNotIn("targets", six_reason)
+        for index, path in enumerate(six_layers, start=1):
+            self.assertIn(f"{index}. {path}", six_reason)
+
+        # 8 layers of 200 characters each -> ask with every 200-char path appearing in full and safe output size.
+        eight_200_layers = [f"l{i}_" + ("x" * 192) + ".toml" for i in range(8)]
+        self.assertTrue(all(len(path) == 200 for path in eight_200_layers))
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", str(guard_script), "--host", "claude-code"],
+            input=json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                    "tool_input": {"apply_authority": "operator", "layer_paths": eight_200_layers},
+                }
+            ),
+            text=True,
+            env={},
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        self.assertLessEqual(
+            len(proc.stdout.encode("utf-8")),
+            validator.AGENT_EQUIPMENT_CONFIG_GUARD_OUTPUT_LIMIT_BYTES,
+        )
+        eight_output = json.loads(proc.stdout)["hookSpecificOutput"]
+        self.assertEqual(eight_output["permissionDecision"], "ask")
+        eight_reason = eight_output["permissionDecisionReason"]
+        self.assertNotIn("targets", eight_reason)
+        self.assertIn("supplied_layer_paths=8", eight_reason)
+        for index, path in enumerate(eight_200_layers, start=1):
+            self.assertIn(f"{index}. {path}", eight_reason)
+
+        # Worst-case non-ASCII 8x200 paths whose ensure_ascii JSON exceeds 8192 bytes fail closed cleanly.
+        non_ascii_layers = [f"l{i}_" + ("\u00e9" * 192) + ".toml" for i in range(8)]
+        oversized_ascii = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                "tool_input": {"apply_authority": "operator", "layer_paths": non_ascii_layers},
+            },
+            host="claude-code",
+        )
+        self.assertEqual("deny", oversized_ascii["hookSpecificOutput"]["permissionDecision"])
+        self.assertIn("direct bundled CLI", oversized_ascii["hookSpecificOutput"]["permissionDecisionReason"])
+
+        # Empty/omitted layer_paths on migrate.config_apply avoids "targets" and warns on omitted layers.
+        for empty_case in (None, []):
+            with self.subTest(empty_case=empty_case):
+                tool_input: dict[str, object] = {"apply_authority": "operator"}
+                if empty_case is not None:
+                    tool_input["layer_paths"] = empty_case
+                empty_decision = hook.evaluate(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                        "tool_input": tool_input,
+                    },
+                    host="claude-code",
+                )
+                self.assertEqual("ask", empty_decision["hookSpecificOutput"]["permissionDecision"])
+                empty_reason = empty_decision["hookSpecificOutput"]["permissionDecisionReason"]
+                self.assertNotIn("targets", empty_reason)
+                self.assertIn("no layer_paths supplied; locks in other layers not checked", empty_reason)
+
+        # 9 layers -> deny directing to the direct bundled CLI with the full layer set.
+        nine_decision = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                "tool_input": {
+                    "apply_authority": "operator",
+                    "layer_paths": [f"layer{i}.toml" for i in range(9)],
+                },
+            },
+            host="claude-code",
+        )
+        self.assertEqual("deny", nine_decision["hookSpecificOutput"]["permissionDecision"])
+        nine_reason = nine_decision["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("exceeds the 8-layer MCP guard limit", nine_reason)
+        self.assertIn("migrate config apply", nine_reason)
+        self.assertIn("direct bundled CLI", nine_reason)
+        self.assertIn("full layer set", nine_reason)
 
     def test_hook_fail_closed_exit_2_on_alarm_timeout_missing_interpreter_and_base_exception(self):
         repo_root = Path(__file__).resolve().parents[1]

@@ -54,11 +54,14 @@ cross-harness integration surfaces:
   [`plugins/agent-equipment-config/skills/agent-equipment-config/SKILL.md`](../../../plugins/agent-equipment-config/skills/agent-equipment-config/SKILL.md)
   for Smith, Wielder, and Outfitter Config work, including Antigravity and Pi
   projections and bundled CLI fallback.
-- A plugin-bundled `PreToolUse` guard hook (`hooks/hooks.json` for Claude Code,
-  `.codex-plugin/hooks.json` for Codex, and `hooks/config_write_guard.py`) that
-  denies bare and Claude Code plugin-scoped Config local-write MCP calls missing
-  the caller intent marker `apply_authority = "operator"` (or malformed/non-UTF-8
-  input) and returns `"ask"` for operator confirmation when it is present.
+- A plugin-bundled `PreToolUse` guard hook (`hooks/hooks.json` with
+  `--host claude-code` for Claude Code, `.codex-plugin/hooks.json` with
+  `--host codex` for Codex, and `hooks/config_write_guard.py`) that matches
+  bare and Claude Code plugin-scoped Config local-write MCP calls: on Claude
+  Code it denies calls missing `apply_authority = "operator"` (or invalid input)
+  and returns `"ask"` for operator confirmation when valid; on Codex (and any
+  unidentified host) it denies MCP local writes and routes them to the direct
+  bundled CLI.
 - Wielder, Smith, and Outfitter guidance in the
   [runtime guide](../agent-equipment-config.md) and
   [integration guide](../agent-equipment-config-integration.md).

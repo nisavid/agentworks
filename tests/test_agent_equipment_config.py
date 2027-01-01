@@ -7350,13 +7350,14 @@ class AgentEquipmentConfigTests(unittest.TestCase):
             observed_forbidden: list[tuple[Path, ...]] = []
             real_validate = agent_equipment_config.validate_write_target
 
-            def spy_validate(path_arg, *, allowed_root=None, forbidden_write_roots=()):
+            def spy_validate(path_arg, *, allowed_root=None, forbidden_write_roots=(), **kwargs):
                 materialized = tuple(forbidden_write_roots)
                 observed_forbidden.append(materialized)
                 return real_validate(
                     path_arg,
                     allowed_root=allowed_root,
                     forbidden_write_roots=materialized,
+                    **kwargs,
                 )
 
             with mock.patch.object(agent_equipment_config, "validate_write_target", side_effect=spy_validate):
@@ -7928,8 +7929,8 @@ class AgentEquipmentConfigTests(unittest.TestCase):
             real_open_parent = agent_equipment_config.open_parent_dir_fd_no_follow
             opened_dir_fds: list[int] = []
 
-            def spy_open_parent(validated_target, resolved_root):
-                dir_fd, name = real_open_parent(validated_target, resolved_root)
+            def spy_open_parent(validated_target, resolved_root, **kwargs):
+                dir_fd, name = real_open_parent(validated_target, resolved_root, **kwargs)
                 opened_dir_fds.append(dir_fd)
                 return dir_fd, name
 
@@ -8315,3 +8316,696 @@ class AgentEquipmentConfigTests(unittest.TestCase):
                 )
             )
             self.assertIn("ownership_boundary_violation", dotdot_plan["refusal_codes"])
+
+    def test_open_root_dir_fd_no_follow_rejects_symlinked_root_and_ancestor_components(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir).resolve()
+            real_parent = base / "real-parent"
+            real_root = real_parent / "workspace"
+            real_root.mkdir(parents=True)
+            alias_parent = base / "alias-parent"
+            alias_parent.symlink_to(real_parent)
+            alias_root = base / "alias-root"
+            alias_root.symlink_to(real_root)
+
+            # Canonical path opens cleanly and closes via context manager.
+            with agent_equipment_config.open_pinned_write_root(real_root) as root_fd:
+                self.assertTrue(
+                    agent_equipment_config.stat.S_ISDIR(agent_equipment_config.os.fstat(root_fd).st_mode)
+                )
+
+            # Symlink at root component is refused.
+            with self.assertRaises(agent_equipment_config.ConfigError) as ctx_root:
+                agent_equipment_config.open_root_dir_fd_no_follow(alias_root)
+            self.assertIn("symlink", str(ctx_root.exception))
+
+            # Symlink at intermediate ancestor component is refused.
+            with self.assertRaises(agent_equipment_config.ConfigError) as ctx_parent:
+                agent_equipment_config.open_root_dir_fd_no_follow(alias_parent / "workspace")
+            self.assertIn("symlink", str(ctx_parent.exception))
+
+            # Mismatched root_fd / resolved_root raises ValueError.
+            with agent_equipment_config.open_pinned_write_root(real_root) as root_fd:
+                with self.assertRaises(ValueError):
+                    agent_equipment_config.validate_write_target(
+                        real_root / "repo.toml",
+                        allowed_root=real_root,
+                        root_fd=root_fd,
+                    )
+            with self.assertRaises(ValueError):
+                agent_equipment_config.validate_write_target(
+                    real_root / "repo.toml",
+                    allowed_root=real_root,
+                    resolved_root=real_root,
+                )
+
+    def test_retained_root_fd_prevents_redirection_when_root_swapped_to_symlink(self):
+        fragment = agent_equipment_config.issue_tracker_ops_fragment()
+
+        # 1. Patch apply: swapping allowed_root to a symlink (pointing outside or into a forbidden root)
+        #    between validation and read/write cannot redirect reads or writes away from the verified root_fd.
+        for label in ("outside_dir", "forbidden_root"):
+            with self.subTest(operation="patch_apply", swap_target=label), tempfile.TemporaryDirectory() as tmpdir:
+                base = Path(tmpdir).resolve()
+                root = base / "workspace"
+                root.mkdir()
+                moved_root = base / "moved-workspace"
+                decoy_root = base / label
+                decoy_root.mkdir()
+
+                repo_file = self.write_layer(
+                    root,
+                    "repo.toml",
+                    """
+                    [agent_equipment_config.layer]
+                    name = "repository policy"
+                    category = "committed durable config"
+
+                    [issue_tracker_ops]
+                    mode = "dry-run"
+                    external_disclosure = "blocked"
+                    """,
+                )
+                decoy_file = self.write_layer(
+                    decoy_root,
+                    "repo.toml",
+                    """
+                    [agent_equipment_config.layer]
+                    name = "repository policy"
+                    category = "committed durable config"
+
+                    [issue_tracker_ops]
+                    mode = "dry-run"
+                    external_disclosure = "blocked"
+                    """,
+                )
+                decoy_before = decoy_file.read_text(encoding="utf-8")
+
+                plan = agent_equipment_config.config_patch_plan(
+                    [repo_file],
+                    [fragment],
+                    source_target=repo_file,
+                    changes=[
+                        {"path": "issue_tracker_ops.mode", "value": "execute"},
+                        {"path": "issue_tracker_ops.external_disclosure", "value": "allowed"},
+                    ],
+                    plan_authority="operator",
+                    allowed_root=root,
+                    forbidden_write_roots=(decoy_root,) if label == "forbidden_root" else (),
+                )
+                self.assertEqual(plan["refusal_codes"], [])
+
+                real_read = agent_equipment_config.read_regular_text_no_follow
+                swapped = False
+
+                def swap_root_on_first_read(*args, **kwargs):
+                    nonlocal swapped
+                    if not swapped:
+                        swapped = True
+                        root.rename(moved_root)
+                        root.symlink_to(decoy_root)
+                    return real_read(*args, **kwargs)
+
+                with mock.patch.object(
+                    agent_equipment_config,
+                    "read_regular_text_no_follow",
+                    side_effect=swap_root_on_first_read,
+                ):
+                    result = agent_equipment_config.config_apply_plan(
+                        plan,
+                        [],
+                        [fragment],
+                        apply_authority="operator",
+                        allowed_root=root,
+                        forbidden_write_roots=(decoy_root,) if label == "forbidden_root" else (),
+                    )
+
+                self.assertTrue(swapped)
+                self.assertTrue(result["applied"], result)
+                self.assertIn('mode = "execute"', (moved_root / "repo.toml").read_text(encoding="utf-8"))
+                self.assertEqual(decoy_file.read_text(encoding="utf-8"), decoy_before)
+
+        # 2. Create-layer apply: swapping allowed_root to a symlink between validation and create-layer
+        #    existence check/write lands only in the original verified root_fd, leaving decoy_root untouched.
+        with self.subTest(operation="create_apply"), tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir).resolve()
+            root = base / "workspace"
+            root.mkdir()
+            moved_root = base / "moved-workspace"
+            decoy_root = base / "outside"
+            decoy_root.mkdir()
+            dest = root / "new.toml"
+
+            create_plan = agent_equipment_config.create_layer_plan(
+                [],
+                [fragment],
+                destination=dest,
+                layer_name="repository policy",
+                source_category="committed durable config",
+                changes=[
+                    {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                    {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                ],
+                plan_authority="operator",
+                allowed_root=root,
+            )
+            self.assertEqual(create_plan["refusal_codes"], [])
+
+            real_lstat_under_fd = agent_equipment_config.lstat_target_under_root_fd
+            swapped = False
+
+            def swap_root_on_lstat(*args, **kwargs):
+                nonlocal swapped
+                if not swapped:
+                    swapped = True
+                    root.rename(moved_root)
+                    root.symlink_to(decoy_root)
+                return real_lstat_under_fd(*args, **kwargs)
+
+            with mock.patch.object(
+                agent_equipment_config,
+                "lstat_target_under_root_fd",
+                side_effect=swap_root_on_lstat,
+            ):
+                result = agent_equipment_config.config_apply_plan(
+                    create_plan,
+                    [],
+                    [fragment],
+                    apply_authority="operator",
+                    allowed_root=root,
+                )
+
+            self.assertTrue(swapped)
+            self.assertTrue(result["applied"], result)
+            self.assertTrue((moved_root / "new.toml").is_file())
+            self.assertFalse((decoy_root / "new.toml").exists())
+
+        # 3. Migration apply: swapping allowed_root to a symlink between validation and precondition read/write
+        #    cannot redirect the migration write to the symlink target.
+        with self.subTest(operation="migration_apply"), tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir).resolve()
+            root = base / "workspace"
+            root.mkdir()
+            moved_root = base / "moved-workspace"
+            decoy_root = base / "outside"
+            decoy_root.mkdir()
+
+            stale_text = textwrap.dedent(
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [agent_equipment_config.fragment_versions]
+                issue_tracker_ops = 1
+
+                [issue_tracker_ops]
+                operation_mode = "dry-run"
+                external_disclosure = "blocked"
+                """
+            ).lstrip()
+            stale_file = root / "stale.toml"
+            stale_file.write_text(stale_text, encoding="utf-8")
+            decoy_stale = decoy_root / "stale.toml"
+            decoy_stale.write_text(stale_text, encoding="utf-8")
+
+            real_read = agent_equipment_config.read_regular_text_no_follow
+            swapped = False
+
+            def swap_root_on_migration_read(*args, **kwargs):
+                nonlocal swapped
+                if not swapped:
+                    swapped = True
+                    root.rename(moved_root)
+                    root.symlink_to(decoy_root)
+                return real_read(*args, **kwargs)
+
+            with mock.patch.object(
+                agent_equipment_config,
+                "read_regular_text_no_follow",
+                side_effect=swap_root_on_migration_read,
+            ):
+                mig_result = agent_equipment_config.migration_apply(
+                    [stale_file],
+                    [fragment],
+                    apply=True,
+                    apply_authority="operator",
+                    allowed_root=root,
+                )
+
+            self.assertTrue(swapped)
+            self.assertTrue(mig_result["applied"], mig_result)
+            self.assertIn('mode = "dry-run"', (moved_root / "stale.toml").read_text(encoding="utf-8"))
+            self.assertEqual(decoy_stale.read_text(encoding="utf-8"), stale_text)
+
+    def test_write_target_accepts_verified_root_alias_and_rejects_tail_loop_subfolder_and_swapped_aliases(self):
+        fragment = agent_equipment_config.issue_tracker_ops_fragment()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir).resolve()
+            real_parent = base / "private" / "var"
+            real_root = real_parent / "workspace"
+            sub_dir = real_root / "sub"
+            sub_dir.mkdir(parents=True)
+            outside = base / "outside"
+            outside.mkdir()
+
+            # Ancestor alias of allowed_root (models macOS /var -> /private/var).
+            alias_parent = base / "var"
+            alias_parent.symlink_to(real_parent)
+            alias_root = alias_parent / "workspace"
+
+            # 1. Absolute target via symlinked ancestor alias succeeds cleanly through pinned root_fd.
+            repo_file = self.write_layer(
+                real_root,
+                "repo.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [issue_tracker_ops]
+                mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            aliased_repo = alias_root / "repo.toml"
+            validated, resolved_root, err = agent_equipment_config.validate_write_target(
+                aliased_repo,
+                allowed_root=real_root,
+            )
+            self.assertIsNone(err)
+            self.assertEqual(validated, repo_file)
+            self.assertEqual(resolved_root, real_root)
+
+            patch_plan = agent_equipment_config.config_patch_plan(
+                [aliased_repo],
+                [fragment],
+                source_target=aliased_repo,
+                changes=[
+                    {"path": "issue_tracker_ops.mode", "value": "execute"},
+                    {"path": "issue_tracker_ops.external_disclosure", "value": "allowed"},
+                ],
+                plan_authority="operator",
+                allowed_root=real_root,
+            )
+            self.assertEqual(patch_plan["refusal_codes"], [])
+            patch_apply = agent_equipment_config.config_apply_plan(
+                patch_plan,
+                [aliased_repo],
+                [fragment],
+                apply_authority="operator",
+                allowed_root=real_root,
+            )
+            self.assertTrue(patch_apply["applied"], patch_apply)
+            self.assertIn('mode = "execute"', repo_file.read_text(encoding="utf-8"))
+
+            aliased_new = alias_root / "sub" / "new.toml"
+            create_plan = agent_equipment_config.create_layer_plan(
+                [],
+                [fragment],
+                destination=aliased_new,
+                layer_name="repository policy",
+                source_category="committed durable config",
+                changes=[
+                    {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                    {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                ],
+                plan_authority="operator",
+                allowed_root=real_root,
+            )
+            self.assertEqual(create_plan["refusal_codes"], [])
+            create_apply = agent_equipment_config.config_apply_plan(
+                create_plan,
+                [],
+                [fragment],
+                apply_authority="operator",
+                allowed_root=real_root,
+            )
+            self.assertTrue(create_apply["applied"], create_apply)
+            self.assertTrue((real_root / "sub" / "new.toml").is_file())
+
+            # 2. Symlink inside tail under aliased root is rejected.
+            outside_target = outside / "escape.toml"
+            outside_target.write_text("# outside\n", encoding="utf-8")
+            (sub_dir / "link.toml").symlink_to(outside_target)
+            (real_root / "linkdir").symlink_to(outside)
+            for tail_symlink in (alias_root / "sub" / "link.toml", alias_root / "linkdir" / "escape.toml"):
+                with self.subTest(tail_symlink=str(tail_symlink)):
+                    v, _r, error = agent_equipment_config.validate_write_target(
+                        tail_symlink,
+                        allowed_root=real_root,
+                    )
+                    self.assertIsNone(v)
+                    self.assertIn("symlink", error or "")
+
+            # 3. Symlink inside resolved_root looping back to resolved_root under aliased root is rejected
+            #    (proves shallowest-ancestor invariant stops at alias_root and inspects loop via O_NOFOLLOW).
+            (real_root / "loop").symlink_to(real_root)
+            v_loop, _r_loop, err_loop = agent_equipment_config.validate_write_target(
+                alias_root / "loop" / "repo.toml",
+                allowed_root=real_root,
+            )
+            self.assertIsNone(v_loop)
+            self.assertIn("symlink", err_loop or "")
+
+            # 4. Alias pointing into the root's own subfolder is rejected (both external alias -> root/sub,
+            #    in-root symlink -> root/sub, and composed external-subfolder alias + in-root loopback symlink).
+            external_sub_alias = base / "sub-alias"
+            external_sub_alias.symlink_to(sub_dir)
+            (real_root / "in-root-sub-link").symlink_to(sub_dir)
+            (sub_dir / "back").symlink_to(real_root)
+            for subfolder_alias_target, expected_substr in (
+                (external_sub_alias / "new.toml", "allowed root"),
+                (external_sub_alias / "back" / "repo.toml", "allowed root"),
+                (real_root / "in-root-sub-link" / "new.toml", "symlink"),
+                (alias_root / "in-root-sub-link" / "new.toml", "symlink"),
+            ):
+                with self.subTest(subfolder_alias=str(subfolder_alias_target)):
+                    v_sub, _r_sub, err_sub = agent_equipment_config.validate_write_target(
+                        subfolder_alias_target,
+                        allowed_root=real_root,
+                    )
+                    self.assertIsNone(v_sub)
+                    self.assertIn(expected_substr, err_sub or "")
+
+            # 5. Swapped alias prefix pointing outside allowed_root is rejected.
+            swapped_alias = base / "swapped-alias"
+            swapped_alias.symlink_to(real_root)
+            v_before, _r_before, err_before = agent_equipment_config.validate_write_target(
+                swapped_alias / "repo.toml",
+                allowed_root=real_root,
+            )
+            self.assertIsNone(err_before)
+            self.assertEqual(v_before, repo_file)
+            swapped_alias.unlink()
+            swapped_alias.symlink_to(outside)
+            v_after, _r_after, err_after = agent_equipment_config.validate_write_target(
+                swapped_alias / "repo.toml",
+                allowed_root=real_root,
+            )
+            self.assertIsNone(v_after)
+            self.assertIn("allowed root", err_after or "")
+
+    def test_retained_root_fd_patch_apply_aliased_and_relative_layer_paths_ignore_decoy_after_swap(self):
+        fragment = agent_equipment_config.issue_tracker_ops_fragment()
+
+        for mode in ("aliased", "relative"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmpdir:
+                base = Path(tmpdir).resolve()
+                real_parent = base / "private" / "var"
+                root = real_parent / "workspace"
+                root.mkdir(parents=True)
+                moved_root = base / "moved-workspace"
+                decoy_root = base / "decoy"
+                decoy_root.mkdir()
+                alias_parent = base / "var"
+                alias_parent.symlink_to(real_parent)
+                alias_root = alias_parent / "workspace"
+
+                repo_file = self.write_layer(
+                    root,
+                    "repo.toml",
+                    """
+                    [agent_equipment_config.layer]
+                    name = "repository policy"
+                    category = "committed durable config"
+
+                    [issue_tracker_ops]
+                    mode = "dry-run"
+                    external_disclosure = "blocked"
+                    """,
+                )
+                policy_file = self.write_layer(
+                    root,
+                    "org-policy.toml",
+                    """
+                    [agent_equipment_config.layer]
+                    name = "organization or tracker policy"
+                    category = "committed durable config"
+
+                    [issue_tracker_ops]
+                    mode = "dry-run"
+                    external_disclosure = "blocked"
+                    """,
+                )
+                # Decoy has conflicting untrusted metadata and a non-overridable lock that must NOT be read.
+                decoy_repo = self.write_layer(
+                    decoy_root,
+                    "repo.toml",
+                    """
+                    [agent_equipment_config.layer]
+                    name = "repository policy"
+                    category = "generated cache or state"
+                    trusted = false
+
+                    [issue_tracker_ops]
+                    mode = "dry-run"
+                    external_disclosure = "blocked"
+                    """,
+                )
+                self.write_layer(
+                    decoy_root,
+                    "org-policy.toml",
+                    """
+                    [agent_equipment_config.layer]
+                    name = "organization or tracker policy"
+                    category = "committed durable config"
+
+                    [agent_equipment_config.policy.issue_tracker_ops.mode]
+                    non_overridable = true
+
+                    [issue_tracker_ops]
+                    mode = "dry-run"
+                    external_disclosure = "blocked"
+                    """,
+                )
+                decoy_before = decoy_repo.read_text(encoding="utf-8")
+
+                ctx_mgr = contextlib.chdir(root) if mode == "relative" else contextlib.nullcontext()
+                with ctx_mgr:
+                    if mode == "aliased":
+                        layer_args = [alias_root / "org-policy.toml", alias_root / "repo.toml"]
+                        target_arg: Path | str = alias_root / "repo.toml"
+                    else:
+                        layer_args = [Path("org-policy.toml"), Path("repo.toml")]
+                        target_arg = "repo.toml"
+
+                    plan = agent_equipment_config.config_patch_plan(
+                        layer_args,
+                        [fragment],
+                        source_target=target_arg,
+                        changes=[
+                            {"path": "issue_tracker_ops.mode", "value": "execute"},
+                            {"path": "issue_tracker_ops.external_disclosure", "value": "allowed"},
+                        ],
+                        plan_authority="operator",
+                        allowed_root=root,
+                    )
+                    self.assertEqual(plan["refusal_codes"], [])
+
+                    real_read = agent_equipment_config.read_regular_text_no_follow
+                    swapped = False
+
+                    def swap_on_first_read(*args, **kwargs):
+                        nonlocal swapped
+                        if not swapped:
+                            swapped = True
+                            root.rename(moved_root)
+                            root.symlink_to(decoy_root)
+                        return real_read(*args, **kwargs)
+
+                    with mock.patch.object(
+                        agent_equipment_config,
+                        "read_regular_text_no_follow",
+                        side_effect=swap_on_first_read,
+                    ):
+                        result = agent_equipment_config.config_apply_plan(
+                            plan,
+                            layer_args,
+                            [fragment],
+                            apply_authority="operator",
+                            allowed_root=root,
+                        )
+
+                self.assertTrue(swapped)
+                self.assertTrue(result["applied"], result)
+                self.assertIn('mode = "execute"', (moved_root / "repo.toml").read_text(encoding="utf-8"))
+                self.assertEqual(decoy_repo.read_text(encoding="utf-8"), decoy_before)
+                self.assertTrue(policy_file.name == "org-policy.toml")
+
+        # Also prove a real in-root non-overridable policy lock cannot be bypassed when decoy omits the lock.
+        with self.subTest(mode="lock_preserved_after_swap"), tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir).resolve()
+            root = base / "workspace"
+            root.mkdir()
+            moved_root = base / "moved-workspace"
+            decoy_root = base / "decoy"
+            decoy_root.mkdir()
+
+            repo_file = self.write_layer(
+                root,
+                "repo.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [issue_tracker_ops]
+                mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            locked_policy = self.write_layer(
+                root,
+                "org-policy.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "organization or tracker policy"
+                category = "committed durable config"
+
+                [agent_equipment_config.policy.issue_tracker_ops.mode]
+                non_overridable = true
+
+                [issue_tracker_ops]
+                mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            # Decoy policy omits the lock; if load_layers followed the swapped symlink, apply would succeed.
+            self.write_layer(
+                decoy_root,
+                "org-policy.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "organization or tracker policy"
+                category = "committed durable config"
+
+                [issue_tracker_ops]
+                mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            plan = agent_equipment_config.config_patch_plan(
+                [repo_file],
+                [fragment],
+                source_target=repo_file,
+                changes=[
+                    {"path": "issue_tracker_ops.mode", "value": "execute"},
+                    {"path": "issue_tracker_ops.external_disclosure", "value": "allowed"},
+                ],
+                plan_authority="operator",
+                allowed_root=root,
+            )
+            self.assertEqual(plan["refusal_codes"], [])
+
+            real_read = agent_equipment_config.read_regular_text_no_follow
+            swapped = False
+
+            def swap_on_first_read(*args, **kwargs):
+                nonlocal swapped
+                if not swapped:
+                    swapped = True
+                    root.rename(moved_root)
+                    root.symlink_to(decoy_root)
+                return real_read(*args, **kwargs)
+
+            with mock.patch.object(
+                agent_equipment_config,
+                "read_regular_text_no_follow",
+                side_effect=swap_on_first_read,
+            ):
+                blocked_result = agent_equipment_config.config_apply_plan(
+                    plan,
+                    [locked_policy, repo_file],
+                    [fragment],
+                    apply_authority="operator",
+                    allowed_root=root,
+                )
+
+            self.assertTrue(swapped)
+            self.assertFalse(blocked_result["applied"])
+            self.assertIn("safety_status_blocking", blocked_result["refusal_codes"])
+            self.assertIn('mode = "dry-run"', (moved_root / "repo.toml").read_text(encoding="utf-8"))
+
+    def test_migration_apply_root_swap_immediately_after_pin_before_load_layers(self):
+        fragment = agent_equipment_config.issue_tracker_ops_fragment()
+        for mode in ("canonical", "relative"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmpdir:
+                base = Path(tmpdir).resolve()
+                root = base / "workspace"
+                root.mkdir()
+                moved_root = base / "moved-workspace"
+                decoy_root = base / "decoy"
+                decoy_root.mkdir()
+
+                stale_text = textwrap.dedent(
+                    """
+                    [agent_equipment_config.layer]
+                    name = "repository policy"
+                    category = "committed durable config"
+
+                    [agent_equipment_config.fragment_versions]
+                    issue_tracker_ops = 1
+
+                    [issue_tracker_ops]
+                    operation_mode = "dry-run"
+                    external_disclosure = "blocked"
+                    """
+                ).lstrip()
+                decoy_text = textwrap.dedent(
+                    """
+                    [agent_equipment_config.layer]
+                    name = "repository policy"
+                    category = "generated cache or state"
+                    trusted = false
+
+                    [agent_equipment_config.fragment_versions]
+                    issue_tracker_ops = 1
+
+                    [issue_tracker_ops]
+                    operation_mode = "execute"
+                    external_disclosure = "allowed"
+                    """
+                ).lstrip()
+                stale_file = root / "stale.toml"
+                stale_file.write_text(stale_text, encoding="utf-8")
+                decoy_file = decoy_root / "stale.toml"
+                decoy_file.write_text(decoy_text, encoding="utf-8")
+
+                real_open_pinned = agent_equipment_config.open_pinned_write_root
+                swapped = False
+
+                @contextlib.contextmanager
+                def swap_immediately_after_pin(resolved_root):
+                    nonlocal swapped
+                    with real_open_pinned(resolved_root) as pinned_fd:
+                        if not swapped:
+                            swapped = True
+                            root.rename(moved_root)
+                            root.symlink_to(decoy_root)
+                        yield pinned_fd
+
+                ctx_mgr = contextlib.chdir(root) if mode == "relative" else contextlib.nullcontext()
+                with (
+                    ctx_mgr,
+                    mock.patch.object(
+                        agent_equipment_config,
+                        "open_pinned_write_root",
+                        side_effect=swap_immediately_after_pin,
+                    ),
+                ):
+                    layer_input: Path | str = "stale.toml" if mode == "relative" else stale_file
+                    result = agent_equipment_config.migration_apply(
+                        [layer_input],
+                        [fragment],
+                        apply=True,
+                        apply_authority="operator",
+                        allowed_root=root,
+                    )
+
+                self.assertTrue(swapped)
+                self.assertTrue(result["applied"], result)
+                self.assertEqual(result["refusals"], [])
+                self.assertEqual(result["write_failures"], [])
+                self.assertIn('mode = "dry-run"', (moved_root / "stale.toml").read_text(encoding="utf-8"))
+                self.assertEqual(decoy_file.read_text(encoding="utf-8"), decoy_text)

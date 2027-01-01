@@ -14,10 +14,12 @@ CONFIG_SERVER_NAMES = {
     "plugin_agent_equipment_config_agent_equipment_config",
 }
 WRITE_TOOLS = {"config_apply", "migrate_config_apply"}
+SUPPORTED_HOSTS = frozenset({"claude-code", "codex"})
 GUARD_TIMEOUT_SECONDS = 4
 MAX_PLAN_KIND_LENGTH = 64
 MAX_TARGET_LENGTH = 200
-MAX_MIGRATION_LAYER_PATHS = 5
+MAX_MIGRATION_LAYER_PATHS = 8
+MAX_DECISION_OUTPUT_BYTES = 8192
 DISALLOWED_UNICODE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
 
 
@@ -66,12 +68,20 @@ def has_disallowed_characters(value: str) -> bool:
     return False
 
 
+def parse_host_arg(argv: list[str]) -> str | None:
+    if len(argv) == 2 and argv[0] == "--host" and argv[1] in SUPPORTED_HOSTS:
+        return argv[1]
+    return None
+
+
 def validate_summary_text(value: str, *, limit: int) -> tuple[str | None, str | None]:
     if len(value) > limit:
         return None, f"exceeds maximum length of {limit} characters"
     if has_disallowed_characters(value):
         return None, "contains disallowed control, format, or non-printable characters"
-    return value.strip(), None
+    if value != value.strip():
+        return None, "contains leading or trailing whitespace"
+    return value, None
 
 
 def hook_decision(permission_decision: str, reason: str) -> dict[str, Any]:
@@ -88,6 +98,20 @@ def deny_decision(
     reason: str = 'Agent Equipment Config local-write MCP tools require caller intent marker apply_authority = "operator".',
 ) -> dict[str, Any]:
     return hook_decision("deny", reason)
+
+
+def host_deny_decision(host: str | None) -> dict[str, Any]:
+    if host == "codex":
+        return deny_decision(
+            "Agent Equipment Config MCP local writes are denied on Codex because interactive "
+            "PreToolUse confirmation prompts are not enforced there; run local writes through "
+            "the direct bundled CLI instead."
+        )
+    return deny_decision(
+        "Agent Equipment Config MCP local writes are denied for an unidentified host because "
+        "interactive PreToolUse confirmation prompts cannot be verified; run local writes "
+        "through the direct bundled CLI instead."
+    )
 
 
 def ask_decision(write_tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -115,19 +139,27 @@ def ask_decision(write_tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 return deny_decision(f"Agent Equipment Config guard hook denied source_target: {error}.")
         layer_paths = arguments.get("layer_paths")
         if layer_paths is None:
-            policy_note = "no policy layers supplied; locks in other layers not checked"
+            policy_note = "no layer_paths supplied; locks in other layers not checked"
         elif not isinstance(layer_paths, list):
             return deny_decision("Agent Equipment Config guard hook received invalid layer_paths.")
         else:
             for entry in layer_paths:
-                if not isinstance(entry, str) or not entry.strip() or has_disallowed_characters(entry):
+                if not isinstance(entry, str) or not entry:
                     return deny_decision(
-                        "Agent Equipment Config guard hook denied layer_paths entry with invalid or disallowed characters."
+                        "Agent Equipment Config guard hook denied empty or non-string layer_paths entry."
+                    )
+                if has_disallowed_characters(entry):
+                    return deny_decision(
+                        "Agent Equipment Config guard hook denied layer_paths entry with disallowed characters."
+                    )
+                if entry != entry.strip():
+                    return deny_decision(
+                        "Agent Equipment Config guard hook denied layer_paths entry: contains leading or trailing whitespace."
                     )
             if layer_paths:
-                policy_note = f"policy_layers={len(layer_paths)}"
+                policy_note = f"supplied_layer_paths={len(layer_paths)}; omitted policy layers remain unchecked"
             else:
-                policy_note = "no policy layers supplied; locks in other layers not checked"
+                policy_note = "no layer_paths supplied; locks in other layers not checked"
         operation = cleaned_kind or "local write"
         target = cleaned_target or "unspecified target"
         reason = (
@@ -136,14 +168,15 @@ def ask_decision(write_tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         )
     else:
         layer_paths = arguments.get("layer_paths")
-        targets: list[str] = []
+        supplied_paths: list[str] = []
         if layer_paths is not None:
             if not isinstance(layer_paths, list):
                 return deny_decision("Agent Equipment Config guard hook received invalid layer_paths.")
             if len(layer_paths) > MAX_MIGRATION_LAYER_PATHS:
                 return deny_decision(
-                    f"Agent Equipment Config guard hook denied migrate.config_apply with {len(layer_paths)} layer_paths "
-                    f"(maximum {MAX_MIGRATION_LAYER_PATHS})."
+                    f"Agent Equipment Config guard hook denied migrate.config_apply with {len(layer_paths)} layer_paths: "
+                    f"exceeds the {MAX_MIGRATION_LAYER_PATHS}-layer MCP guard limit. "
+                    "Run migrate config apply through the direct bundled CLI with the full layer set instead."
                 )
             for entry in layer_paths:
                 if not isinstance(entry, str):
@@ -153,23 +186,36 @@ def ask_decision(write_tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 cleaned_entry, error = validate_summary_text(entry, limit=MAX_TARGET_LENGTH)
                 if error is not None or cleaned_entry is None:
                     return deny_decision(
-                        f"Agent Equipment Config guard hook denied migrate.config_apply target: {error}."
+                        f"Agent Equipment Config guard hook denied migrate.config_apply layer_paths entry: {error}."
                     )
                 if not cleaned_entry:
-                    return deny_decision("Agent Equipment Config guard hook denied empty migrate.config_apply target.")
-                targets.append(cleaned_entry)
-        if targets:
-            target_summary = ", ".join(targets)
+                    return deny_decision(
+                        "Agent Equipment Config guard hook denied empty migrate.config_apply layer_paths entry."
+                    )
+                supplied_paths.append(cleaned_entry)
+        if supplied_paths:
+            numbered = "; ".join(f"{index}. {item}" for index, item in enumerate(supplied_paths, start=1))
+            reason = (
+                f"Operator confirmation required for migrate.config_apply "
+                f"(supplied_layer_paths={len(supplied_paths)}; any eligible stale file among them may be rewritten; "
+                f"omitted policy layers remain unchecked): {numbered}."
+            )
         else:
-            target_summary = "unspecified layer_paths"
-        reason = (
-            f"Operator confirmation required for migrate.config_apply "
-            f"(migration apply, targets={len(targets)}) targeting {target_summary}."
+            reason = (
+                "Operator confirmation required for migrate.config_apply "
+                "(no layer_paths supplied; locks in other layers not checked; "
+                "any eligible stale file among supplied layer_paths may be rewritten)."
+            )
+    decision = hook_decision("ask", reason)
+    if len(json.dumps(decision, ensure_ascii=True, separators=(",", ":"), sort_keys=True)) >= MAX_DECISION_OUTPUT_BYTES:
+        return deny_decision(
+            "Agent Equipment Config guard hook denied call: confirmation prompt exceeds maximum safe output size. "
+            "Run this operation through the direct bundled CLI instead."
         )
-    return hook_decision("ask", reason)
+    return decision
 
 
-def evaluate(payload: dict[str, Any]) -> dict[str, Any] | None:
+def evaluate(payload: dict[str, Any], *, host: str | None = None) -> dict[str, Any] | None:
     hook_event = payload.get("hook_event_name")
     if hook_event is not None:
         if not isinstance(hook_event, str):
@@ -182,6 +228,8 @@ def evaluate(payload: dict[str, Any]) -> dict[str, Any] | None:
     write_tool = matched_config_local_write_tool(tool_name)
     if write_tool is None:
         return None
+    if host != "claude-code":
+        return host_deny_decision(host)
     arguments = tool_input(payload)
     if arguments.get("apply_authority") == "operator":
         return ask_decision(write_tool, arguments)
@@ -189,7 +237,7 @@ def evaluate(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def emit_decision(decision: dict[str, Any]) -> None:
-    print(json.dumps(decision, separators=(",", ":"), sort_keys=True), flush=True)
+    print(json.dumps(decision, ensure_ascii=True, separators=(",", ":"), sort_keys=True), flush=True)
 
 
 def emit_fail_closed(reason: str) -> None:
@@ -204,6 +252,7 @@ def emit_fail_closed(reason: str) -> None:
 
 
 def read_and_evaluate() -> int:
+    host = parse_host_arg(sys.argv[1:])
     try:
         raw = sys.stdin.buffer.read()
         text = raw.decode("utf-8")
@@ -221,7 +270,7 @@ def read_and_evaluate() -> int:
         if not isinstance(payload, dict):
             emit_decision(deny_decision("Agent Equipment Config guard hook received non-object JSON input."))
             return 0
-        decision = evaluate(payload)
+        decision = evaluate(payload, host=host)
         if decision is not None:
             emit_decision(decision)
     except Exception:

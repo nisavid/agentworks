@@ -68,18 +68,18 @@ Prefer read-only inspect, validate, explain, diff, and migration-preview
 operations while shaping the work.
 
 Use `config.apply` or `migrate.config_apply` only when a reviewed plan is ready,
-the target `.toml` path sits under the operator-anchored root without symlinks
-(never inside the installed plugin root), and the call includes caller intent
-marker `apply_authority = "operator"` (passing `layer_paths` on `config.apply`
-whenever other layers hold Policy Authority locks). Local writes default to
-resolved `Path.cwd()` (the launcher pins `--allowed-root` to initial `cwd` and
-forbids the installed plugin root) with no MCP caller override: absolute paths
-outside the anchored root work for read-only MCP calls, while writes outside it
-require the bundled CLI with `--allowed-root <dir>`. Actual write authorization
-comes from operator confirmation (the `PreToolUse` guard hook in
-`hooks/hooks.json` / `.codex-plugin/hooks.json` denies missing
-`apply_authority = "operator"` and returns `"ask"` when present) or direct CLI
-operator execution.
+the `.toml` target sits under the operator-anchored root without symlinks (never
+inside the installed plugin root), and the call sets `apply_authority = "operator"`
+(passing `layer_paths` on `config.apply` when other layers hold Policy Authority
+locks). Writes default to resolved `Path.cwd()` (the launcher pins `--allowed-root`
+to initial `cwd` and forbids the plugin root) with no MCP override; writes outside
+it require the bundled CLI with `--allowed-root <dir>`. Actual write authorization
+comes from operator confirmation or direct CLI execution: Claude Code's hook
+(`hooks/hooks.json --host claude-code`) denies missing `apply_authority = "operator"`
+and returns `"ask"` when valid (listing up to 8 numbered `layer_paths` for
+`migrate.config_apply`, or denying `> 8` and routing to the bundled CLI with the
+full set); Codex's hook (`.codex-plugin/hooks.json --host codex`) denies MCP local
+writes and routes them to the direct bundled CLI.
 
 ## Boundaries
 

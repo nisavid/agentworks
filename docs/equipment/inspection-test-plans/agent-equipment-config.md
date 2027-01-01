@@ -79,14 +79,18 @@ bundle.
   Codex Agent-Plugins alignment and `#218`, and the validator rejects stray
   root `.mcp.json` or `plugin.json` files.
 - The `PreToolUse` guard hook uses one hook file per harness
-  (`hooks/hooks.json` with `${CLAUDE_PLUGIN_ROOT}` for Claude Code,
-  `.codex-plugin/hooks.json` with `${PLUGIN_ROOT}` for Codex), matches both bare
-  and Claude Code plugin-scoped MCP server names
+  (`hooks/hooks.json` with `${CLAUDE_PLUGIN_ROOT}` and `--host claude-code` for
+  Claude Code, `.codex-plugin/hooks.json` with `${PLUGIN_ROOT}` and
+  `--host codex` for Codex), matches both bare and Claude Code plugin-scoped
+  MCP server names
   (`mcp__plugin_agent-equipment-config_agent-equipment-config__...`), ignores
   unrelated and lookalike tools, denies Config local-write MCP calls missing the
-  caller intent marker `apply_authority = "operator"` (or malformed/non-UTF-8
-  input), and returns `"ask"` naming the tool and target/operation when
-  `apply_authority = "operator"` is present.
+  caller intent marker `apply_authority = "operator"`, malformed/non-UTF-8
+  input, boundary whitespace, disallowed characters, or `migrate.config_apply`
+  calls exceeding the 8-layer (`LAYER_PRECEDENCE`) MCP guard limit, returns
+  `"ask"` with full numbered path disclosure and an omitted-layers warning on
+  Claude Code when valid, and denies MCP local writes on Codex (and any
+  unidentified host) with guidance to use the direct bundled CLI.
 - External declarative schema fragments (`agentworks.config.schema-fragment.v1`)
   from `#227` resolve and validate over stdio JSON-RPC through the decoupled
   launcher from an external temporary consumer workspace (proved using

@@ -78,10 +78,11 @@ discover config paths, resolve secret values, call networks, or add a separate
 Config product surface. Use the CLI commands above when the harness cannot
 launch an MCP server or when command output is the clearer review artifact.
 Local-write MCP tools require the caller intent marker
-`apply_authority = "operator"` alongside operator confirmation (such as the
-guard hook's `"ask"` prompt or direct CLI operator execution), write-target
-containment (`.toml` under the operator-anchored root without symlinks), and
-optional `layer_paths` policy-layer evaluation.
+`apply_authority = "operator"` alongside operator confirmation (such as Claude
+Code's guard hook `"ask"` prompt or direct CLI operator execution; Codex's
+guard hook denies MCP local writes and routes them to the direct bundled CLI),
+write-target containment (`.toml` under the operator-anchored root without
+symlinks), and optional `layer_paths` policy-layer evaluation.
 
 The plugin in `plugins/agent-equipment-config/` equips a thin routing skill,
 plugin-local MCP launcher, bundled runtime snapshot (`0.2.0`), and `PreToolUse`
@@ -109,13 +110,15 @@ that checkout at session start rather than from a cached copy (if the
 `agentworks` marketplace is already registered from GitHub, remove or
 re-register it first to switch sources). Each supported
 hook harness loads its own `PreToolUse` hook file (`hooks/hooks.json` using
-`${CLAUDE_PLUGIN_ROOT}` in Claude Code, `.codex-plugin/hooks.json` using
-`${PLUGIN_ROOT}` in Codex); the guard denies Config local-write MCP calls that
-omit `apply_authority = "operator"` (or send invalid/non-UTF-8 input) and
-returns `"ask"` to prompt the operator when `apply_authority = "operator"` is
-present, while the runtime checks `apply_authority = "operator"` and
-write-target containment across every harness. Hook trust and MCP approval
-prompts remain host policy surfaces.
+`${CLAUDE_PLUGIN_ROOT}` with `--host claude-code` in Claude Code,
+`.codex-plugin/hooks.json` using `${PLUGIN_ROOT}` with `--host codex` in
+Codex); on Claude Code the guard denies Config local-write MCP calls that omit
+`apply_authority = "operator"` (or send invalid/non-UTF-8 input) and returns
+`"ask"` to prompt the operator when `apply_authority = "operator"` is present,
+while on Codex (and any unidentified host) it denies MCP local writes and
+directs operators to the direct bundled CLI. The runtime checks
+`apply_authority = "operator"` and write-target containment across every
+harness. Hook trust and MCP approval prompts remain host policy surfaces.
 
 ## Load contract
 

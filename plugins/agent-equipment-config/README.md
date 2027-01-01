@@ -197,15 +197,16 @@ or upgrade authority are tracked separately in Agentworks `#218`.
 ## Hook Trust
 
 Each supported hook harness loads its own `PreToolUse` command file so each
-environment resolves only its own root variable:
+environment resolves only its own root variable and passes its explicit
+`--host` flag:
 
 - Claude Code auto-discovers `hooks/hooks.json`, invoking
-  `python3.14 -I -S -B "${CLAUDE_PLUGIN_ROOT}/hooks/config_write_guard.py"`
+  `python3.14 -I -S -B "${CLAUDE_PLUGIN_ROOT}/hooks/config_write_guard.py" --host claude-code`
   inside a 5-second command timeout wrapper (`|| exit 2`) where the `timeout`
   command exists (otherwise only the guard's own alarm applies), with a
   10-second hook timeout.
 - Codex loads `.codex-plugin/hooks.json` (via `.codex-plugin/plugin.json`),
-  invoking `python3.14 -I -S -B "${PLUGIN_ROOT}/hooks/config_write_guard.py"`
+  invoking `python3.14 -I -S -B "${PLUGIN_ROOT}/hooks/config_write_guard.py" --host codex`
   inside a 5-second command timeout wrapper (`|| exit 2`) where the `timeout`
   command exists (otherwise only the guard's own alarm applies), with a
   10-second hook timeout.
@@ -216,29 +217,42 @@ containing whitespace. Both hook matchers and `config_write_guard.py` match
 bare MCP server names (`mcp__agent-equipment-config__...`) and Claude Code
 plugin-scoped MCP server names
 (`mcp__plugin_agent-equipment-config_agent-equipment-config__...`). The guard
-ignores unrelated MCP tools, fails closed with `permissionDecision: "deny"` on
-invalid input, over-length targets (`> 200` characters), disallowed control,
-format, bidi, zero-width, or non-printable characters, `migrate.config_apply`
-calls with more than 5 `layer_paths`, or whenever `apply_authority = "operator"`
-is absent. Missing interpreters, crashes, and internal 4-second timeouts (plus wrapper
-5-second timeouts where the `timeout` command exists; otherwise only the
-guard's own alarm applies) fail closed with exit code `2` before the 10-second
-hook timeout. When `apply_authority = "operator"` is present and inputs are valid,
-the guard returns `permissionDecision: "ask"` naming the tool, target or
-targets, and either the supplied `policy_layers` count (or an explicit note
-that no policy layers were supplied) for `config.apply` or the target count for
-`migrate.config_apply`.
+ignores unrelated MCP tools and fails closed with `permissionDecision: "deny"`
+on invalid input, over-length targets (`> 200` characters), leading or trailing
+whitespace, disallowed control, format, bidi, zero-width, or non-printable
+characters, `migrate.config_apply` calls exceeding the 8-layer
+(`LAYER_PRECEDENCE`) MCP guard limit (directing operators to run
+`migrate config apply` through the direct bundled CLI with the full layer set),
+or whenever `apply_authority = "operator"` is absent. Missing interpreters,
+crashes, and internal 4-second timeouts (plus wrapper 5-second timeouts where
+the `timeout` command exists; otherwise only the guard's own alarm applies)
+fail closed with exit code `2` before the 10-second hook timeout.
+
+Host identification is explicit and fail-closed via `--host`:
+- Under `--host claude-code`, when `apply_authority = "operator"` is present
+  and inputs are valid, the guard returns `permissionDecision: "ask"` naming
+  the tool, target or numbered `layer_paths` in full, the supplied
+  `supplied_layer_paths` count, and an explicit note that omitted policy layers
+  remain unchecked (or that no `layer_paths` were supplied) — and for
+  `migrate.config_apply`, noting that any eligible stale file among the
+  supplied `layer_paths` may be rewritten.
+- Under `--host codex` (or any omitted, unknown, or extra `--host` argument),
+  the guard denies matched MCP local-write tools with
+  `permissionDecision: "deny"` because interactive `PreToolUse` confirmation
+  prompts are not enforced there, and directs operators to run local writes
+  through the direct bundled CLI instead.
 
 `apply_authority = "operator"` is a caller intent marker, not standalone
-operator authority: actual write authorization comes from the harness operator
-confirmation prompt triggered by the guard hook's `"ask"` decision (or from
-direct CLI operator execution). Hook trust and MCP approval prompts remain host
-policy surfaces. Harnesses without a verified `PreToolUse` hook surface (such as
-Antigravity and Pi) rely on their host tool approval controls alongside the
-Config runtime's `apply_authority = "operator"` check, write-target containment
-(`.toml` files under the operator-anchored root with no `..` path segments and
-no symlink between the root and the target), and apply-time `layer_paths`
-policy evaluation when supplied.
+operator authority: actual write authorization comes from Claude Code's
+operator confirmation prompt triggered by the guard hook's `"ask"` decision,
+host tool approval controls, or direct CLI operator execution. Hook trust and
+MCP approval prompts remain host policy surfaces. Harnesses without an
+interactive `PreToolUse` `"ask"` hook surface (including Codex, Antigravity,
+and Pi) rely on direct bundled CLI execution or host tool approval controls
+alongside the Config runtime's `apply_authority = "operator"` check,
+write-target containment (`.toml` files under the operator-anchored root with
+no `..` path segments and no symlink between the root and the target), and
+apply-time `layer_paths` policy evaluation when supplied.
 
 ## Validate
 

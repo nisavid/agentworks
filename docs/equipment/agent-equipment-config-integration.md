@@ -258,10 +258,11 @@ current MCP layer classifies
 `migrate.config_preview` as read-only or read-only policy decision tools. It
 classifies `config.apply` and `migrate.config_apply` as local writes that
 require the caller intent marker `apply_authority = "operator"` paired with
-operator confirmation (such as the guard hook's `"ask"` prompt or host approval
-friction), plus write-target containment (`.toml` under the operator-anchored
-root without symlinks), source category, trusted provenance, projected safety
-across supplied `layer_paths`, precondition, and audit gates. See
+operator confirmation (such as Claude Code's guard hook `"ask"` prompt or host
+approval friction; Codex's guard hook denies MCP local writes and routes them
+to the direct bundled CLI), plus write-target containment (`.toml` under the
+operator-anchored root without symlinks), source category, trusted provenance,
+projected safety across supplied `layer_paths`, precondition, and audit gates. See
 [`config.apply`](../../specs/agent-equipment-config/mcp-tools.md#configapply),
 [`migrate.config_apply`](../../specs/agent-equipment-config/mcp-tools.md#migrateconfig_apply)
 and [Migration apply](agent-equipment-config.md#migration-apply) for the full
@@ -296,9 +297,10 @@ harnesses:
   `docs/harness-capabilities/vanilla/codex.toml` (`0.139.0`). Retains the
   locally verified direct MCP server map, `cwd: "."`,
   `env_vars: ["AGENTWORKS_ROOT"]`, prompt approval overrides, and Codex-scoped
-  `.codex-plugin/hooks.json` (`${PLUGIN_ROOT}`). Account-backed Codex live
-  review is deferred (tracked in `#229`); non-account scratch mechanics and
-  validator checks remain verified.
+  `.codex-plugin/hooks.json` (`${PLUGIN_ROOT}` with `--host codex`, denying
+  MCP local writes and routing them to the direct bundled CLI). Account-backed
+  Codex live review is deferred (tracked in `#229`); non-account scratch
+  mechanics and validator checks remain verified.
 - **Antigravity:** no dedicated Vanilla Harness Capability Profile exists yet
   in `docs/harness-capabilities/vanilla/`. Grounded in
   `skills/agent-equipment-config/SKILL.md`, operator-configured stdio MCP
