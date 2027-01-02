@@ -7296,6 +7296,7 @@ MAX_TARGET_LENGTH = 200
 MAX_MIGRATION_LAYER_PATHS = 8
 MAX_DECISION_OUTPUT_BYTES = 8192
 DISALLOWED_UNICODE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
+CONFLICTING_TOP_LEVEL_KEYS = frozenset({"plan", "layer_paths", "apply_authority"})
 
 
 class GuardTimeoutError(BaseException):
@@ -7324,16 +7325,21 @@ def matched_config_local_write_tool(tool_name: str) -> str | None:
     return normalized_tool
 
 
-def tool_input(payload: dict[str, Any]) -> dict[str, Any]:
+def tool_input(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     value = payload.get("tool_input")
     if not isinstance(value, dict):
         value = payload.get("arguments")
     if not isinstance(value, dict):
-        value = {}
+        return {}, None
     nested_arguments = value.get("arguments")
     if isinstance(nested_arguments, dict):
-        return nested_arguments
-    return value
+        if any(key in value for key in CONFLICTING_TOP_LEVEL_KEYS):
+            return None, (
+                "Agent Equipment Config guard hook denied call combining nested arguments "
+                "with top-level plan, layer_paths, or apply_authority."
+            )
+        return nested_arguments, None
+    return value, None
 
 
 def has_disallowed_characters(value: str) -> bool:
@@ -7505,7 +7511,9 @@ def evaluate(payload: dict[str, Any], *, host: str | None = None) -> dict[str, A
         return None
     if host != "claude-code":
         return host_deny_decision(host)
-    arguments = tool_input(payload)
+    arguments, input_error = tool_input(payload)
+    if input_error is not None or arguments is None:
+        return deny_decision(input_error or "Agent Equipment Config guard hook received invalid tool input.")
     if arguments.get("apply_authority") == "operator":
         return ask_decision(write_tool, arguments)
     return deny_decision()
@@ -8633,6 +8641,28 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                 *(f"{i}. {path}" for i, path in enumerate(max_len_layers, start=1)),
             ),
             ("targets",),
+        ),
+        (
+            "nested_arguments_with_top_level_fields_denies",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {
+                        "arguments": {
+                            "apply_authority": "operator",
+                            "plan": {"plan_kind": "patch-layer", "source_target": "harmless.toml"},
+                        },
+                        "plan": {"plan_kind": "patch-layer", "source_target": "real.toml"},
+                        "apply_authority": "operator",
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("nested arguments",),
+            (),
         ),
         (
             "migrate_config_apply_nine_layers_denies_with_cli_guidance",

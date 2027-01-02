@@ -8976,9 +8976,9 @@ class AgentEquipmentConfigTests(unittest.TestCase):
                 swapped = False
 
                 @contextlib.contextmanager
-                def swap_immediately_after_pin(resolved_root):
+                def swap_immediately_after_pin(resolved_root, *args, **kwargs):
                     nonlocal swapped
-                    with real_open_pinned(resolved_root) as pinned_fd:
+                    with real_open_pinned(resolved_root, *args, **kwargs) as pinned_fd:
                         if not swapped:
                             swapped = True
                             root.rename(moved_root)
@@ -9009,3 +9009,78 @@ class AgentEquipmentConfigTests(unittest.TestCase):
                 self.assertEqual(result["write_failures"], [])
                 self.assertIn('mode = "dry-run"', (moved_root / "stale.toml").read_text(encoding="utf-8"))
                 self.assertEqual(decoy_file.read_text(encoding="utf-8"), decoy_text)
+
+    def test_migration_apply_reports_partial_application_on_mid_migration_unicode_decode_error(self):
+        fragment = agent_equipment_config.issue_tracker_ops_fragment()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            first = self.write_layer(
+                root,
+                "first.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "organization or tracker policy"
+                category = "committed durable config"
+
+                [agent_equipment_config.fragment_versions]
+                issue_tracker_ops = 1
+
+                [issue_tracker_ops]
+                operation_mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+            second = self.write_layer(
+                root,
+                "second.toml",
+                """
+                [agent_equipment_config.layer]
+                name = "repository policy"
+                category = "committed durable config"
+
+                [agent_equipment_config.fragment_versions]
+                issue_tracker_ops = 1
+
+                [issue_tracker_ops]
+                operation_mode = "dry-run"
+                external_disclosure = "blocked"
+                """,
+            )
+
+            real_atomic_write = agent_equipment_config.atomic_write_text
+            corrupted = False
+
+            def corrupt_second_after_first_write(path, content, *args, **kwargs):
+                nonlocal corrupted
+                real_atomic_write(path, content, *args, **kwargs)
+                if not corrupted and path == first:
+                    corrupted = True
+                    second.write_bytes(b"\xff\xfe\x00invalid-utf8")
+
+            with mock.patch.object(
+                agent_equipment_config,
+                "atomic_write_text",
+                side_effect=corrupt_second_after_first_write,
+            ):
+                result = agent_equipment_config.migration_apply(
+                    [first, second],
+                    [fragment],
+                    apply=True,
+                    apply_authority="operator",
+                    allowed_root=root,
+                )
+
+            self.assertTrue(corrupted)
+            self.assertTrue(result["applied"], result)
+            self.assertTrue(result["partial_application"], result)
+            self.assertEqual(len(result["write_failures"]), 1, result["write_failures"])
+            self.assertEqual(result["write_failures"][0]["source"], second.as_posix())
+            self.assertTrue(result["write_failures"][0]["reason"])
+            by_source = {app["source"]: app for app in result["applications"]}
+            self.assertEqual(by_source[first.as_posix()]["decision"], "applied")
+            self.assertTrue(by_source[first.as_posix()]["write_performed"])
+            self.assertIn("mutation_audit_record", by_source[first.as_posix()])
+            self.assertEqual(by_source[second.as_posix()]["decision"], "write-failed")
+            self.assertFalse(by_source[second.as_posix()]["write_performed"])
+            self.assertEqual(by_source[second.as_posix()]["write_failure"], result["write_failures"][0])
+            self.assertIn('mode = "dry-run"', first.read_text(encoding="utf-8"))

@@ -14,7 +14,7 @@ ROOT = Path(__file__).parents[1]
 SERVER = ROOT / "tools" / "agent_equipment_config_mcp_server.py"
 sys.path.insert(0, str(ROOT))
 
-from tools import agent_equipment_config_mcp_server
+from tools import agent_equipment_config, agent_equipment_config_mcp_server
 
 
 class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
@@ -821,3 +821,286 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
                 self.assertEqual(returncode, 2)
                 self.assertEqual(responses, [])
                 self.assertIn(expected_flag, stderr)
+
+    def test_server_refuses_write_calls_when_allowed_root_swapped_before_call(self):
+        for swap_mode in ("symlink_to_decoy", "replaced_directory"):
+            with self.subTest(swap_mode=swap_mode), tempfile.TemporaryDirectory() as tmpdir:
+                base = Path(tmpdir).resolve()
+                root = base / "workspace"
+                root.mkdir()
+                moved_root = base / "moved-workspace"
+                decoy_root = base / "decoy"
+                decoy_root.mkdir()
+
+                repo_text = (
+                    '[agent_equipment_config.layer]\n'
+                    'name = "repository policy"\n'
+                    'category = "committed durable config"\n\n'
+                    '[issue_tracker_ops]\n'
+                    'mode = "dry-run"\n'
+                    'external_disclosure = "blocked"\n'
+                )
+                stale_text = (
+                    '[agent_equipment_config.layer]\n'
+                    'name = "repository policy"\n'
+                    'category = "committed durable config"\n\n'
+                    '[agent_equipment_config.fragment_versions]\n'
+                    'issue_tracker_ops = 1\n\n'
+                    '[issue_tracker_ops]\n'
+                    'operation_mode = "dry-run"\n'
+                    'external_disclosure = "blocked"\n'
+                )
+                repo_file = root / "repo.toml"
+                repo_file.write_text(repo_text, encoding="utf-8")
+                stale_file = root / "stale.toml"
+                stale_file.write_text(stale_text, encoding="utf-8")
+                create_dest = root / "created.toml"
+
+                decoy_repo_text = (
+                    '[agent_equipment_config.layer]\n'
+                    'name = "repository policy"\n'
+                    'category = "committed durable config"\n\n'
+                    '[issue_tracker_ops]\n'
+                    'mode = "execute"\n'
+                    'external_disclosure = "allowed"\n'
+                )
+                decoy_repo = decoy_root / "repo.toml"
+                decoy_repo.write_text(decoy_repo_text, encoding="utf-8")
+                decoy_stale = decoy_root / "stale.toml"
+                decoy_stale.write_text(stale_text, encoding="utf-8")
+
+                fragment = agent_equipment_config.issue_tracker_ops_fragment()
+                patch_plan = agent_equipment_config.config_patch_plan(
+                    [repo_file],
+                    [fragment],
+                    source_target=repo_file,
+                    changes=[
+                        {"path": "issue_tracker_ops.mode", "value": "execute"},
+                        {"path": "issue_tracker_ops.external_disclosure", "value": "allowed"},
+                    ],
+                    plan_authority="operator",
+                    allowed_root=root,
+                )
+                self.assertEqual(patch_plan["refusal_codes"], [])
+                create_plan = agent_equipment_config.create_layer_plan(
+                    [],
+                    [fragment],
+                    destination=create_dest,
+                    layer_name="repository policy",
+                    source_category="committed durable config",
+                    changes=[
+                        {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                        {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                    ],
+                    plan_authority="operator",
+                    allowed_root=root,
+                )
+                self.assertEqual(create_plan["refusal_codes"], [])
+
+                def request_stream():
+                    yield json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "initialize",
+                            "params": {"protocolVersion": "2025-11-25"},
+                        },
+                        separators=(",", ":"),
+                    ) + "\n"
+                    # Swap the workspace root AFTER server startup (while a confirmation prompt would be on screen)
+                    # and BEFORE any write call arrives.
+                    root.rename(moved_root)
+                    if swap_mode == "symlink_to_decoy":
+                        root.symlink_to(decoy_root)
+                    else:
+                        root.mkdir()
+                        (root / "repo.toml").write_text(repo_text, encoding="utf-8")
+                        (root / "stale.toml").write_text(stale_text, encoding="utf-8")
+                    yield json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 2,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "config.apply",
+                                "arguments": {"plan": patch_plan, "apply_authority": "operator"},
+                            },
+                        },
+                        separators=(",", ":"),
+                    ) + "\n"
+                    yield json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 3,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "config.apply",
+                                "arguments": {"plan": create_plan, "apply_authority": "operator"},
+                            },
+                        },
+                        separators=(",", ":"),
+                    ) + "\n"
+                    yield json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 4,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "config.create_layer",
+                                "arguments": {
+                                    "layer_paths": [str(repo_file)],
+                                    "destination": str(create_dest),
+                                    "layer_name": "repository policy",
+                                    "source_category": "committed durable config",
+                                    "fragments": ["issue_tracker_ops"],
+                                    "changes": [
+                                        {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                        {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                                    ],
+                                    "plan_authority": "operator",
+                                },
+                            },
+                        },
+                        separators=(",", ":"),
+                    ) + "\n"
+                    yield json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 5,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "config.patch",
+                                "arguments": {
+                                    "layer_paths": [str(repo_file)],
+                                    "source_target": str(repo_file),
+                                    "fragments": ["issue_tracker_ops"],
+                                    "changes": [
+                                        {"path": "issue_tracker_ops.mode", "value": "execute"},
+                                        {"path": "issue_tracker_ops.external_disclosure", "value": "allowed"},
+                                    ],
+                                    "plan_authority": "operator",
+                                },
+                            },
+                        },
+                        separators=(",", ":"),
+                    ) + "\n"
+                    yield json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 6,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "migrate.config_apply",
+                                "arguments": {
+                                    "layer_paths": [str(stale_file)],
+                                    "fragments": ["issue_tracker_ops"],
+                                    "apply_authority": "operator",
+                                },
+                            },
+                        },
+                        separators=(",", ":"),
+                    ) + "\n"
+
+                stdout = io.StringIO()
+                code = agent_equipment_config_mcp_server.serve_stdio(
+                    stdin=request_stream(),
+                    stdout=stdout,
+                    allowed_root=root,
+                )
+                self.assertEqual(code, 0)
+                responses = [json.loads(line) for line in stdout.getvalue().splitlines() if line]
+                self.assertEqual(len(responses), 6)
+
+                # 1. Patch apply refused.
+                patch_result = responses[1]["result"]["structuredContent"]["result"]
+                self.assertFalse(patch_result["applied"])
+                self.assertIn("ownership_boundary_violation", patch_result["refusal_codes"])
+                self.assertTrue(
+                    any(
+                        "changed device or inode" in err.get("detail", "")
+                        for err in patch_result["validation_result"]["path_errors"]
+                    ),
+                    patch_result["validation_result"]["path_errors"],
+                )
+                self.assertEqual((moved_root / "repo.toml").read_text(encoding="utf-8"), repo_text)
+                self.assertEqual(decoy_repo.read_text(encoding="utf-8"), decoy_repo_text)
+                if swap_mode == "replaced_directory":
+                    self.assertEqual((root / "repo.toml").read_text(encoding="utf-8"), repo_text)
+
+                # 2. Create-layer apply refused.
+                create_apply_result = responses[2]["result"]["structuredContent"]["result"]
+                self.assertFalse(create_apply_result["applied"])
+                self.assertIn("ownership_boundary_violation", create_apply_result["refusal_codes"])
+                self.assertTrue(
+                    any(
+                        "changed device or inode" in err.get("detail", "")
+                        for err in create_apply_result["validation_result"]["path_errors"]
+                    ),
+                    create_apply_result["validation_result"]["path_errors"],
+                )
+                self.assertFalse((moved_root / "created.toml").exists())
+                self.assertFalse((decoy_root / "created.toml").exists())
+                self.assertFalse((root / "created.toml").exists())
+
+                # 3. Create-layer plan refused BEFORE reading layer_paths from swapped root.
+                create_plan_resp = responses[3]["result"]
+                self.assertTrue(create_plan_resp.get("isError"), create_plan_resp)
+                self.assertIn("changed device or inode", create_plan_resp["content"][0]["text"])
+                self.assertNotIn("execute", json.dumps(create_plan_resp))
+
+                # 4. Patch plan refused BEFORE reading layer_paths from swapped root.
+                patch_plan_resp = responses[4]["result"]
+                self.assertTrue(patch_plan_resp.get("isError"), patch_plan_resp)
+                self.assertIn("changed device or inode", patch_plan_resp["content"][0]["text"])
+                self.assertNotIn("execute", json.dumps(patch_plan_resp))
+
+                # 5. Migrate apply refused without touching swapped root or decoy.
+                migrate_resp = responses[5]["result"]
+                self.assertTrue(migrate_resp.get("isError"), migrate_resp)
+                self.assertIn("changed device or inode", migrate_resp["content"][0]["text"])
+                self.assertEqual((moved_root / "stale.toml").read_text(encoding="utf-8"), stale_text)
+                self.assertEqual(decoy_stale.read_text(encoding="utf-8"), stale_text)
+                if swap_mode == "replaced_directory":
+                    self.assertEqual((root / "stale.toml").read_text(encoding="utf-8"), stale_text)
+
+        # Also verify fail-closed refusal when allowed_root is missing at startup and created afterward.
+        with self.subTest(swap_mode="missing_at_startup"), tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir).resolve()
+            missing_root = base / "not-yet-created"
+
+            def missing_root_stream():
+                missing_root.mkdir()
+                yield json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.create_layer",
+                            "arguments": {
+                                "destination": str(missing_root / "new.toml"),
+                                "layer_name": "repository policy",
+                                "source_category": "committed durable config",
+                                "fragments": ["issue_tracker_ops"],
+                                "changes": [
+                                    {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                                    {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                                ],
+                                "plan_authority": "operator",
+                            },
+                        },
+                    },
+                    separators=(",", ":"),
+                ) + "\n"
+
+            stdout = io.StringIO()
+            code = agent_equipment_config_mcp_server.serve_stdio(
+                stdin=missing_root_stream(),
+                stdout=stdout,
+                allowed_root=missing_root,
+            )
+            self.assertEqual(code, 0)
+            responses = [json.loads(line) for line in stdout.getvalue().splitlines() if line]
+            self.assertEqual(len(responses), 1)
+            self.assertTrue(responses[0]["result"].get("isError"), responses[0])
+            self.assertIn("not accessible", responses[0]["result"]["content"][0]["text"])

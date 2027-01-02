@@ -46,6 +46,8 @@ def handle_request(
     *,
     allowed_root: Path | None = None,
     forbidden_write_roots: Iterable[Path] = (),
+    expected_root_identity: tuple[int, int] | None = None,
+    root_pin_error: str | None = None,
 ) -> dict[str, Any] | None:
     forbidden_roots = tuple(forbidden_write_roots)
     is_notification = "id" not in message
@@ -90,6 +92,10 @@ def handle_request(
                 call_kwargs["allowed_root"] = allowed_root
             if forbidden_roots:
                 call_kwargs["forbidden_write_roots"] = forbidden_roots
+            if expected_root_identity is not None:
+                call_kwargs["expected_root_identity"] = expected_root_identity
+            if root_pin_error is not None:
+                call_kwargs["root_pin_error"] = root_pin_error
             return jsonrpc_result(request_id, agent_equipment_config.call_mcp_tool(name, arguments, **call_kwargs))
         except Exception:
             return jsonrpc_result(
@@ -109,6 +115,8 @@ def response_for_line(
     *,
     allowed_root: Path | None = None,
     forbidden_write_roots: Iterable[Path] = (),
+    expected_root_identity: tuple[int, int] | None = None,
+    root_pin_error: str | None = None,
 ) -> dict[str, Any] | None:
     if not line.strip():
         return None
@@ -118,7 +126,13 @@ def response_for_line(
         return jsonrpc_error(None, -32700, f"parse error: {exc.msg}")
     if not isinstance(message, dict):
         return jsonrpc_error(None, -32600, "JSON-RPC message must be an object")
-    return handle_request(message, allowed_root=allowed_root, forbidden_write_roots=forbidden_write_roots)
+    return handle_request(
+        message,
+        allowed_root=allowed_root,
+        forbidden_write_roots=forbidden_write_roots,
+        expected_root_identity=expected_root_identity,
+        root_pin_error=root_pin_error,
+    )
 
 
 def serve_stdio(
@@ -129,11 +143,19 @@ def serve_stdio(
     forbidden_write_roots: Iterable[Path] = (),
 ) -> int:
     forbidden_roots = tuple(forbidden_write_roots)
+    expected_root_identity: tuple[int, int] | None = None
+    root_pin_error: str | None = None
+    try:
+        expected_root_identity = agent_equipment_config.capture_allowed_write_root_identity(allowed_root)
+    except agent_equipment_config.ConfigError as exc:
+        root_pin_error = str(exc)
     for line in stdin:
         response = response_for_line(
             line,
             allowed_root=allowed_root,
             forbidden_write_roots=forbidden_roots,
+            expected_root_identity=expected_root_identity,
+            root_pin_error=root_pin_error,
         )
         if response is not None:
             # stdout is the MCP protocol channel; Config redacts tool results before this wrapper serializes them.

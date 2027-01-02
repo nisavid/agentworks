@@ -219,9 +219,10 @@ plugin-scoped MCP server names
 (`mcp__plugin_agent-equipment-config_agent-equipment-config__...`). The guard
 ignores unrelated MCP tools and fails closed with `permissionDecision: "deny"`
 on invalid input, over-length targets (`> 200` characters), leading or trailing
-whitespace, disallowed control, format, bidi, zero-width, or non-printable
-characters, `migrate.config_apply` calls exceeding the 8-layer
-(`LAYER_PRECEDENCE`) MCP guard limit (directing operators to run
+whitespace, non-printable characters or characters in Unicode general
+categories `Cc`, `Cf`, `Cs`, `Co`, or `Cn` (control, format, surrogate,
+private-use, and unassigned characters), `migrate.config_apply` calls exceeding
+the 8-layer (`LAYER_PRECEDENCE`) MCP guard limit (directing operators to run
 `migrate config apply` through the direct bundled CLI with the full layer set),
 or whenever `apply_authority = "operator"` is absent. Missing interpreters,
 crashes, and internal 4-second timeouts (plus wrapper 5-second timeouts where
@@ -235,7 +236,8 @@ Host identification is explicit and fail-closed via `--host`:
   `supplied_layer_paths` count, and an explicit note that omitted policy layers
   remain unchecked (or that no `layer_paths` were supplied) — and for
   `migrate.config_apply`, noting that any eligible stale file among the
-  supplied `layer_paths` may be rewritten.
+  supplied `layer_paths` may be rewritten. The confirmation prompt shows the
+  target and the supplied paths, not the values that change.
 - Under `--host codex` (or any omitted, unknown, or extra `--host` argument),
   the guard denies matched MCP local-write tools with
   `permissionDecision: "deny"` because interactive `PreToolUse` confirmation

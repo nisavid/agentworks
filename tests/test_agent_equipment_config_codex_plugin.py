@@ -3544,6 +3544,85 @@ class AgentEquipmentConfigGuardHookTests(unittest.TestCase):
                 self.assertEqual("deny", decision["hookSpecificOutput"]["permissionDecision"])
                 self.assertIn("failed closed", stderr.getvalue())
 
+    def test_hook_denies_nested_arguments_combined_with_top_level_fields(self):
+        hook = self.load_hook()
+
+        # Clean nested-only arguments still ask on Claude Code.
+        clean_nested = hook.evaluate(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__agent_equipment_config__config.apply",
+                "tool_input": {
+                    "arguments": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "patch-layer", "source_target": "repo.toml"},
+                    }
+                },
+            },
+            host="claude-code",
+        )
+        self.assertEqual("ask", clean_nested["hookSpecificOutput"]["permissionDecision"])
+
+        # Combining nested arguments with top-level plan, layer_paths, or apply_authority denies.
+        cases = [
+            (
+                "config_apply_top_level_plan",
+                "mcp__agent_equipment_config__config.apply",
+                {
+                    "arguments": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "patch-layer", "source_target": "harmless.toml"},
+                    },
+                    "plan": {"plan_kind": "patch-layer", "source_target": "real-target.toml"},
+                },
+            ),
+            (
+                "config_apply_top_level_layer_paths",
+                "mcp__agent_equipment_config__config.apply",
+                {
+                    "arguments": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "patch-layer", "source_target": "harmless.toml"},
+                    },
+                    "layer_paths": ["other.toml"],
+                },
+            ),
+            (
+                "config_apply_top_level_apply_authority",
+                "mcp__agent_equipment_config__config.apply",
+                {
+                    "arguments": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "patch-layer", "source_target": "harmless.toml"},
+                    },
+                    "apply_authority": "operator",
+                },
+            ),
+            (
+                "migrate_config_apply_top_level_layer_paths",
+                "mcp__agent_equipment_config__migrate.config_apply",
+                {
+                    "arguments": {
+                        "apply_authority": "operator",
+                        "layer_paths": ["harmless.toml"],
+                    },
+                    "layer_paths": ["real-target.toml"],
+                },
+            ),
+        ]
+        for label, tool_name, tool_input_obj in cases:
+            with self.subTest(case=label):
+                denied = hook.evaluate(
+                    {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": tool_name,
+                        "tool_input": tool_input_obj,
+                    },
+                    host="claude-code",
+                )
+                self.assertEqual("deny", denied["hookSpecificOutput"]["permissionDecision"])
+                self.assertIn("nested arguments", denied["hookSpecificOutput"]["permissionDecisionReason"])
+
 
 class AgentEquipmentConfigRoutingSkillTests(unittest.TestCase):
     def test_routing_skill_is_thin_and_links_to_current_contracts(self):

@@ -1558,7 +1558,10 @@ def raw_path_has_trailing_dir_syntax(raw_text: str) -> bool:
 
 
 def resolve_allowed_write_root(allowed_root: Path | None = None) -> tuple[Path, Path]:
-    raw_root = Path.cwd() if allowed_root is None else allowed_root
+    try:
+        raw_root = Path.cwd() if allowed_root is None else allowed_root
+    except OSError as exc:
+        raise ConfigError(f"allowed write root is not accessible: {exc.strerror or exc}") from exc
     if "\x00" in str(raw_root):
         raise ConfigError("allowed write root must not contain NUL bytes")
     try:
@@ -1570,7 +1573,11 @@ def resolve_allowed_write_root(allowed_root: Path | None = None) -> tuple[Path, 
     return Path(os.path.abspath(raw_root)), resolved_root
 
 
-def open_root_dir_fd_no_follow(resolved_root: Path) -> int:
+def open_root_dir_fd_no_follow(
+    resolved_root: Path,
+    *,
+    expected_root_identity: tuple[int, int] | None = None,
+) -> int:
     if not resolved_root.is_absolute():
         raise ConfigError(f"allowed write root {resolved_root} must be an absolute path")
     parts = resolved_root.parts
@@ -1607,6 +1614,10 @@ def open_root_dir_fd_no_follow(resolved_root: Path) -> int:
         st = os.fstat(dir_fd)
         if not stat.S_ISDIR(st.st_mode):
             raise ConfigError(f"allowed write root {resolved_root} must be a directory")
+        if expected_root_identity is not None and (st.st_dev, st.st_ino) != expected_root_identity:
+            raise ConfigError(
+                f"allowed write root {resolved_root} changed device or inode since server startup"
+            )
     except BaseException:
         os.close(dir_fd)
         raise
@@ -1614,12 +1625,23 @@ def open_root_dir_fd_no_follow(resolved_root: Path) -> int:
 
 
 @contextlib.contextmanager
-def open_pinned_write_root(resolved_root: Path) -> Iterator[int]:
-    root_fd = open_root_dir_fd_no_follow(resolved_root)
+def open_pinned_write_root(
+    resolved_root: Path,
+    *,
+    expected_root_identity: tuple[int, int] | None = None,
+) -> Iterator[int]:
+    root_fd = open_root_dir_fd_no_follow(resolved_root, expected_root_identity=expected_root_identity)
     try:
         yield root_fd
     finally:
         os.close(root_fd)
+
+
+def capture_allowed_write_root_identity(allowed_root: Path | None = None) -> tuple[int, int]:
+    _raw_root_abs, canonical_root = resolve_allowed_write_root(allowed_root)
+    with open_pinned_write_root(canonical_root) as root_fd:
+        st = os.fstat(root_fd)
+        return (st.st_dev, st.st_ino)
 
 
 def lstat_target_under_root_fd(
@@ -1819,6 +1841,7 @@ def validate_write_target(
     forbidden_write_roots: Iterable[Path] = (),
     root_fd: int | None = None,
     resolved_root: Path | None = None,
+    expected_root_identity: tuple[int, int] | None = None,
 ) -> tuple[Path | None, Path | None, str | None]:
     if (root_fd is None) != (resolved_root is None):
         raise ValueError("root_fd and resolved_root must either both be provided or both be None")
@@ -1833,9 +1856,17 @@ def validate_write_target(
         if resolved_root is not None and root_fd is not None:
             raw_root_abs = Path(os.path.abspath(Path.cwd() if allowed_root is None else allowed_root))
             canonical_root = resolved_root
+            if expected_root_identity is not None:
+                st = os.fstat(root_fd)
+                if (st.st_dev, st.st_ino) != expected_root_identity:
+                    return (
+                        None,
+                        None,
+                        f"allowed write root {canonical_root} changed device or inode since server startup",
+                    )
         else:
             raw_root_abs, canonical_root = resolve_allowed_write_root(allowed_root)
-    except ConfigError as exc:
+    except (ConfigError, OSError) as exc:
         return None, None, str(exc)
 
     if root_fd is not None:
@@ -1847,7 +1878,10 @@ def validate_write_target(
             forbidden_write_roots=forbidden_write_roots,
         )
     try:
-        with open_pinned_write_root(canonical_root) as pinned_fd:
+        with open_pinned_write_root(
+            canonical_root,
+            expected_root_identity=expected_root_identity,
+        ) as pinned_fd:
             return validate_write_target_under_root_fd(
                 target,
                 raw_root_abs=raw_root_abs,
@@ -2197,6 +2231,7 @@ def migration_apply(
     apply_authority: str | None = None,
     allowed_root: Path | None = None,
     forbidden_write_roots: Iterable[Path] = (),
+    expected_root_identity: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     fragments = validate_registered_fragments(fragments)
     raw_paths = list(layer_paths)
@@ -2212,8 +2247,15 @@ def migration_apply(
         if apply:
             try:
                 raw_root_abs, canonical_root = resolve_allowed_write_root(allowed_root)
-                root_fd = stack.enter_context(open_pinned_write_root(canonical_root))
+                root_fd = stack.enter_context(
+                    open_pinned_write_root(
+                        canonical_root,
+                        expected_root_identity=expected_root_identity,
+                    )
+                )
             except ConfigError as exc:
+                if expected_root_identity is not None:
+                    raise
                 root_error = str(exc)
             for order, raw_path in enumerate(raw_paths):
                 if root_error is not None or raw_root_abs is None or canonical_root is None or root_fd is None:
@@ -2387,7 +2429,7 @@ def migration_apply(
                     ):
                         raise ConfigError("source changed since migration planning")
                     atomic_write_text(path, staged["text"], validated_root=staged_root, root_fd=root_fd)
-                except (ConfigError, OSError) as exc:
+                except (ConfigError, OSError, UnicodeDecodeError) as exc:
                     partial_application = any(item["write_performed"] for item in applications)
                     failure = {
                         "source": path.as_posix(),
@@ -4351,14 +4393,23 @@ def config_patch_plan(
     rationale: str | None = None,
     allowed_root: Path | None = None,
     forbidden_write_roots: Iterable[Path] = (),
+    expected_root_identity: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     fragments = validate_registered_fragments(fragments)
+    if expected_root_identity is not None:
+        _raw_root_abs, canonical_root = resolve_allowed_write_root(allowed_root)
+        with open_pinned_write_root(
+            canonical_root,
+            expected_root_identity=expected_root_identity,
+        ):
+            pass
     source_snapshots: dict[Path, str] = {}
     layers = load_layers(layer_paths, source_snapshots=source_snapshots)
     validated_target, _resolved_root, target_error = validate_write_target(
         source_target,
         allowed_root=allowed_root,
         forbidden_write_roots=forbidden_write_roots,
+        expected_root_identity=expected_root_identity,
     )
     target_layer = None if target_error is not None or validated_target is None else find_layer_by_path(layers, validated_target)
     current_effective = effective_config_from_layers(layers, fragments, requested_behavior=requested_behavior)
@@ -4509,15 +4560,22 @@ def create_layer_plan(
     rationale: str | None = None,
     allowed_root: Path | None = None,
     forbidden_write_roots: Iterable[Path] = (),
+    expected_root_identity: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     fragments = validate_registered_fragments(fragments)
-    layers = load_layers(layer_paths)
     with contextlib.ExitStack() as stack:
         root_fd: int | None = None
         try:
             raw_root_abs, canonical_root = resolve_allowed_write_root(allowed_root)
-            root_fd = stack.enter_context(open_pinned_write_root(canonical_root))
+            root_fd = stack.enter_context(
+                open_pinned_write_root(
+                    canonical_root,
+                    expected_root_identity=expected_root_identity,
+                )
+            )
         except ConfigError as exc:
+            if expected_root_identity is not None:
+                raise
             validated_target, resolved_root, target_error = None, None, str(exc)
         else:
             validated_target, resolved_root, target_error = validate_write_target_under_root_fd(
@@ -4527,6 +4585,7 @@ def create_layer_plan(
                 root_fd=root_fd,
                 forbidden_write_roots=forbidden_write_roots,
             )
+        layers = load_layers(layer_paths)
         target_exists = False
         if target_error is None and validated_target is not None and resolved_root is not None and root_fd is not None:
             try:
@@ -4918,6 +4977,7 @@ def config_apply_plan(
     apply_authority: str | None = None,
     allowed_root: Path | None = None,
     forbidden_write_roots: Iterable[Path] = (),
+    expected_root_identity: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     schema_errors = authoring_plan_schema_errors(plan)
     plan_kind = plan.get("plan_kind")
@@ -4941,7 +5001,12 @@ def config_apply_plan(
         root_fd: int | None = None
         try:
             raw_root_abs, canonical_root = resolve_allowed_write_root(allowed_root)
-            root_fd = stack.enter_context(open_pinned_write_root(canonical_root))
+            root_fd = stack.enter_context(
+                open_pinned_write_root(
+                    canonical_root,
+                    expected_root_identity=expected_root_identity,
+                )
+            )
         except ConfigError as exc:
             validated_target, resolved_root, target_error = None, None, str(exc)
         else:
@@ -6358,6 +6423,8 @@ def call_mcp_tool(
     *,
     allowed_root: Path | None = None,
     forbidden_write_roots: Iterable[Path] = (),
+    expected_root_identity: tuple[int, int] | None = None,
+    root_pin_error: str | None = None,
 ) -> dict[str, Any]:
     tool = mcp_tool_definition_by_name().get(name)
     if tool is None:
@@ -6367,6 +6434,13 @@ def call_mcp_tool(
     if not isinstance(arguments, dict):
         return mcp_error_result(tool, "arguments must be an object")
     try:
+        if root_pin_error is not None and name in {
+            "config.patch",
+            "config.create_layer",
+            "config.apply",
+            "migrate.config_apply",
+        }:
+            raise ConfigError(root_pin_error)
         mcp_validate_arguments(tool, arguments)
         if name == "config.resolve":
             payload = effective_config(
@@ -6393,6 +6467,7 @@ def call_mcp_tool(
                 rationale=arguments.get("rationale") if isinstance(arguments.get("rationale"), str) else None,
                 allowed_root=allowed_root,
                 forbidden_write_roots=forbidden_write_roots,
+                expected_root_identity=expected_root_identity,
             )
         elif name == "config.create_layer":
             plan_authority = arguments.get("plan_authority")
@@ -6408,6 +6483,7 @@ def call_mcp_tool(
                 rationale=arguments.get("rationale") if isinstance(arguments.get("rationale"), str) else None,
                 allowed_root=allowed_root,
                 forbidden_write_roots=forbidden_write_roots,
+                expected_root_identity=expected_root_identity,
             )
         elif name == "config.apply":
             plan = arguments.get("plan")
@@ -6420,6 +6496,7 @@ def call_mcp_tool(
                 apply_authority=mcp_apply_authority(arguments),
                 allowed_root=allowed_root,
                 forbidden_write_roots=forbidden_write_roots,
+                expected_root_identity=expected_root_identity,
             )
         elif name == "config.validate":
             payload = config_validation_report(
@@ -6462,6 +6539,7 @@ def call_mcp_tool(
                 apply_authority=mcp_apply_authority(arguments),
                 allowed_root=allowed_root,
                 forbidden_write_roots=forbidden_write_roots,
+                expected_root_identity=expected_root_identity,
             )
         else:
             raise ConfigError(f"no dispatcher registered for MCP Config tool {name!r}")
