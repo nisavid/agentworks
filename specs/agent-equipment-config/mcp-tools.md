@@ -51,9 +51,13 @@ omitted-layers warning; for `migrate.config_apply`, listing every supplied
 remain unchecked; neither shows the values that change). On Codex (and any
 unidentified host), it denies
 matched MCP local-write calls and routes operators to the direct bundled CLI. Refresh the snapshot with
-`tools/build_agent_equipment_config_plugin.py` when canonical sources change;
-repository validation enforces byte parity, clean runtime directories, and
-`SERVER_VERSION` AST parity. For installs that run from a cached plugin copy
+`tools/build_agent_equipment_config_plugin.py` when canonical sources change
+(keeping plugin manifests, `EQUIPMENT_VERSION` in
+`tools/agent_equipment_config.py`, `SERVER_VERSION` in
+`tools/agent_equipment_config_mcp_server.py`, and `inventory/equipment.toml`
+`version` synchronized); repository validation enforces byte parity, clean
+runtime directories, and `EQUIPMENT_VERSION` / `SERVER_VERSION` / inventory
+version parity. For installs that run from a cached plugin copy
 (such as GitHub marketplace installs), an existing installation adopts runtime
 changes only through a plugin update or reinstall; when a marketplace is
 registered from a local checkout path in Claude Code and the plugin is
@@ -132,6 +136,7 @@ invalid-request codes. Diagnostics must not be written to stdout.
 
 | CLI operation | MCP tool | Read/write classification |
 | --- | --- | --- |
+| `config capabilities` | `config.capabilities` | read-only |
 | `config resolve` | `config.resolve` | read-only |
 | `config validate` | `config.validate` | read-only |
 | `config diff` | `config.diff` | read-only |
@@ -176,6 +181,47 @@ paths. The CLI fallback remains `config diff --before <file> --after <file>`
 for command-line evidence comparison.
 
 ## Tool specs
+
+### `config.capabilities`
+
+Purpose: report canonical `equipment_id` (`"agent-equipment-config"`),
+synchronized SemVer `version` (`"0.2.0"`), currently implemented
+`supported_contracts` (`agentworks.config.authoring-plan.v1`,
+`agentworks.config.schema-fragment.v1`, and
+`agentworks.equipment-capabilities.v1`), `supported_surfaces`,
+`auto_install_supported`, `supported_operations`,
+`read_write_classifications`, `operation_map`, and Config-specific
+`config_capabilities` metadata (`builtin_fragments`, `explicit_load_only`,
+`ambient_discovery_supported`, `provider_value_resolution`) without reading or
+writing workspace files. See
+[External Equipment Dependencies](../external-equipment-dependencies/README.md).
+
+Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}
+```
+
+Output schema: `agentworks.equipment-capabilities.v1` object requiring generic
+top-level `schema_version`, `equipment_id`, `version`, `supported_contracts`,
+`supported_surfaces`, `auto_install_supported`, `supported_operations`,
+`read_write_classifications`, and `operation_map` (where `cli_operation` and
+`mcp_tool` are each optional per entry at the cross-equipment `v1` spec level
+and both are present for Config's dual-surface parity), plus Config's
+equipment-specific `config_capabilities` sub-object (`builtin_fragments`,
+`explicit_load_only`, `ambient_discovery_supported`, and
+`provider_value_resolution`).
+
+Classification: read-only. MCP annotations: `readOnlyHint = true`,
+`openWorldHint = false`. Auth source: none. Side effects: none. Approval
+requirements: none. Ignored by `hooks/config_write_guard.py` (never treated as
+a write tool).
+
+Failure modes: input validation failure.
 
 ### `config.resolve`
 

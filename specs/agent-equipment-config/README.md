@@ -314,6 +314,7 @@ target is a fluent CLI with MCP parity:
 
 | Operation family | CLI surface | MCP surface |
 | --- | --- | --- |
+| Capability/identity introspection | `config capabilities` | `config.capabilities` |
 | Resolve/read/explain/trace | `config resolve` | `config.resolve` |
 | Validate | `config validate` | `config.validate` |
 | Compare | `config diff` | `config.diff` |
@@ -357,8 +358,10 @@ noting that neither has a dedicated Vanilla Harness Capability Profile under
 enforcement. Portable root `plugin.json` packaging is deferred alongside Codex
 Agent-Plugins profile refresh and `#218`; account-backed Codex live review is
 deferred (tracked in `#229`); live user-home harness
-installations require separate operator confirmation; and `#218` owns external
-dependency declarations, compatibility checks, and install/upgrade authority.
+installations require separate operator confirmation; and
+[External Equipment Dependencies](../external-equipment-dependencies/README.md)
+(`#218`) owns external dependency declarations, compatibility checks, and
+non-mutating install/upgrade authority.
 
 ## Non-goals
 

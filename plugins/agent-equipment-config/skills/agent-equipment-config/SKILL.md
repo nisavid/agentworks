@@ -58,9 +58,9 @@ CLI `--schema-fragment <path>`) explicitly:
   host launches MCP from a plugin cache directory without changing `cwd` (such
   as Codex `.codex-plugin/mcp.json` outside an Agentworks checkout).
 
-External equipment dependency declarations, compatibility checks, and install or
-upgrade authority are tracked separately in Agentworks `#218`; when shared
-Config is absent, fall back cleanly to the consuming equipment's plain handoff.
+Use read-only `config.capabilities` (CLI: `config capabilities`) to inspect
+`equipment_id`, `version`, `supported_contracts`, and operation classes. See
+`specs/external-equipment-dependencies/README.md`; fall back to plain handoff when absent.
 
 ## Local Writes
 

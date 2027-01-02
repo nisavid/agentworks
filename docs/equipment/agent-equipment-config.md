@@ -30,6 +30,7 @@ and the current runtime.
 - Product requirements: `docs/prd/agent-equipment-config.md`
 - Integration guide: `docs/equipment/agent-equipment-config-integration.md`
 - Blueprint: `specs/agent-equipment-config/`
+- External equipment dependency contract: `specs/external-equipment-dependencies/README.md`
 - MCP tool specs: `specs/agent-equipment-config/mcp-tools.md`
 - Edit boundaries: `specs/agent-equipment-config/edit-boundaries.md`
 - Authoring plan/apply model:
@@ -57,15 +58,15 @@ surface and must consume those reviewed artifacts. Revision writes must follow
 the edit boundary contract before they write any source.
 
 Use the fluent CLI operations as the supported invocation surface:
-`config resolve`, `config validate`, `config diff`, `config propose`,
-`config patch`, `create-layer`, `config apply`, `onboard config`,
-`migrate config preview`, and `migrate config apply`. The implementation
-command names remain available as the debugging path. When a harness exposes
-Config MCP tools, use
-`config.resolve`, `config.validate`, `config.diff`, `config.propose`,
-`config.patch`, `config.create_layer`, `config.apply`, `onboard.config`,
-`migrate.config_preview`, and `migrate.config_apply` for the same operation
-families. The importable runtime exposes tool metadata through
+`config capabilities`, `config resolve`, `config validate`, `config diff`,
+`config propose`, `config patch`, `create-layer`, `config apply`,
+`onboard config`, `migrate config preview`, and `migrate config apply`. The
+implementation command names remain available as the debugging path. When a
+harness exposes Config MCP tools, use
+`config.capabilities`, `config.resolve`, `config.validate`, `config.diff`,
+`config.propose`, `config.patch`, `config.create_layer`, `config.apply`,
+`onboard.config`, `migrate.config_preview`, and `migrate.config_apply` for the
+same operation families. The importable runtime exposes tool metadata through
 `mcp_tool_definitions()` and direct dispatch through `call_mcp_tool()`. The
 standalone stdio MCP server is:
 
@@ -298,6 +299,7 @@ effects, approval requirements, mutation gates, and failure modes.
 
 | MCP tool | Paired CLI | Class |
 | --- | --- | --- |
+| `config.capabilities` | `config capabilities` | read-only |
 | `config.resolve` | `config resolve` | read-only |
 | `config.validate` | `config validate` | read-only |
 | `config.diff` | `config diff` | read-only |

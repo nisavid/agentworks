@@ -139,6 +139,11 @@ VALIDATION_INVENTORY = [
         "relationship": "Top-level validation that the human-facing Markdown inventory remains a checked projection of the canonical stock inventory.",
     },
     {
+        "check": "external_equipment_dependencies",
+        "boundary": "agentworks_integrity",
+        "relationship": "Top-level validation for the external equipment dependency ADR, normative contract spec, and delivery/integration cross-links.",
+    },
+    {
         "check": "examples",
         "boundary": "equipment_candidate_shape",
         "relationship": "Equipment-candidate shape validation for Forge examples, not equipment-specific behavior validation.",
@@ -1656,7 +1661,51 @@ AGENT_EQUIPMENT_CONFIG_PLUGIN_SKILL_PATH = (
     f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/skills/agent-equipment-config/SKILL.md"
 )
 AGENT_EQUIPMENT_CONFIG_PLUGIN_README_PATH = f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/README.md"
+AGENT_EQUIPMENT_CONFIG_RUNTIME_PATH = "tools/agent_equipment_config.py"
 AGENT_EQUIPMENT_CONFIG_STANDALONE_MCP_SERVER_PATH = "tools/agent_equipment_config_mcp_server.py"
+EXTERNAL_EQUIPMENT_DEPENDENCIES_ADR_PATH = "docs/adr/0024-external-equipment-dependency-contract.md"
+EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_PATH = "specs/external-equipment-dependencies/README.md"
+EXTERNAL_EQUIPMENT_DEPENDENCIES_INTEGRATION_DOC_PATH = "docs/equipment/agent-equipment-config-integration.md"
+SEMVER_RE = re.compile(
+    r"\A(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+    r"(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\Z"
+)
+EXTERNAL_EQUIPMENT_DEPENDENCIES_ADR_REQUIRED_TEXT = (
+    "agentworks.equipment-dependency.v1",
+    "agentworks.equipment-capabilities.v1",
+    "Agent Plugins Specification v1.1.0",
+    "§8",
+    "§11",
+    "auto_install = false",
+    "auto_upgrade = false",
+    "present_unreadable",
+    "not_present",
+    "surreal_mergecraft",
+    "hosted_review",
+    "Policy Authority",
+)
+EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_REQUIRED_SECTIONS = (
+    "Purpose",
+    "Contract Reconciliation",
+    "Normative Rules",
+    "Harness Projections and Deferrals",
+    "Non-Goals",
+)
+EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_REQUIRED_TEXT = (
+    "agentworks.equipment-dependency.v1",
+    "agentworks.equipment-capabilities.v1",
+    "agentworks.config.schema-fragment.v1",
+    "config capabilities",
+    "config.capabilities",
+    "auto_install",
+    "auto_upgrade",
+    "present_unreadable",
+    "not_present",
+    "surreal_mergecraft",
+    "hosted_review",
+    "Policy Authority",
+)
 AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_ROOT = f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/mcp/runtime/tools"
 AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_SOURCES = (
     "agent_equipment_config.py", "agent_equipment_config_mcp_server.py",
@@ -6701,6 +6750,39 @@ def validate_published_equipment_delivery(root: Path) -> list[CheckResult]:
                     PUBLISHED_EQUIPMENT_INVENTORY_PATH,
                 )
             )
+        if "version" in record:
+            version_value = record.get("version")
+            if not isinstance(version_value, str) or not SEMVER_RE.fullmatch(version_value):
+                results.append(
+                    CheckResult(
+                        f"published_equipment_delivery:equipment:{equipment_id}:version",
+                        False,
+                        "optional version must be a valid SemVer string",
+                        PUBLISHED_EQUIPMENT_INVENTORY_PATH,
+                    )
+                )
+        if "contracts" in record:
+            contracts_value = record.get("contracts")
+            if (
+                not isinstance(contracts_value, list)
+                or not contracts_value
+                or not all(
+                    isinstance(item, str)
+                    and bool(item)
+                    and item == item.strip()
+                    and not any(ch.isspace() for ch in item)
+                    for item in contracts_value
+                )
+                or len(set(contracts_value)) != len(contracts_value)
+            ):
+                results.append(
+                    CheckResult(
+                        f"published_equipment_delivery:equipment:{equipment_id}:contracts",
+                        False,
+                        "optional contracts must be a non-empty list of unique non-empty whitespace-free strings",
+                        PUBLISHED_EQUIPMENT_INVENTORY_PATH,
+                    )
+                )
         shop_card = record.get("shop_card")
         if isinstance(shop_card, str) and shop_card.strip():
             if not (
@@ -8881,6 +8963,37 @@ def validate_agent_equipment_config_codex_plugin_inventory(root: Path) -> list[C
             )
         ]
     results: list[CheckResult] = []
+    if matches[0].get("version") != AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION:
+        results.append(
+            CheckResult(
+                "agent_equipment_config_codex_plugin:inventory:version",
+                False,
+                f"agent-equipment-config inventory version must be {AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION}",
+                PUBLISHED_EQUIPMENT_INVENTORY_PATH,
+            )
+        )
+    expected_contracts = list(agent_equipment_config.SUPPORTED_CONTRACTS)
+    actual_contracts = matches[0].get("contracts")
+    if (
+        not isinstance(actual_contracts, list)
+        or not all(
+            isinstance(item, str)
+            and bool(item)
+            and item == item.strip()
+            and not any(ch.isspace() for ch in item)
+            for item in actual_contracts
+        )
+        or len(set(actual_contracts)) != len(actual_contracts)
+        or sorted(actual_contracts) != expected_contracts
+    ):
+        results.append(
+            CheckResult(
+                "agent_equipment_config_codex_plugin:inventory:contracts",
+                False,
+                f"agent-equipment-config inventory contracts must match {expected_contracts}",
+                PUBLISHED_EQUIPMENT_INVENTORY_PATH,
+            )
+        )
     for component_name, expected_paths in AGENT_EQUIPMENT_CONFIG_PLUGIN_STOCK_COMPONENT_PATHS.items():
         component_key = component_name.lower().replace(" ", "_").replace("-", "_")
         component_matches = [
@@ -8991,6 +9104,72 @@ def mcp_server_version_ast_result(root: Path) -> CheckResult | None:
     return None
 
 
+def config_runtime_identity_ast_results(root: Path) -> list[CheckResult]:
+    ok, _detail, runtime_path = repo_relative_path_status(
+        root, AGENT_EQUIPMENT_CONFIG_RUNTIME_PATH, "file"
+    )
+    if not ok:
+        return [
+            CheckResult(
+                "agent_equipment_config_codex_plugin:runtime_identity",
+                False,
+                "canonical Config runtime must be readable Python",
+                AGENT_EQUIPMENT_CONFIG_RUNTIME_PATH,
+            )
+        ]
+    try:
+        tree = ast.parse(runtime_path.read_bytes(), filename=str(runtime_path))
+    except (OSError, UnicodeDecodeError, SyntaxError) as error:
+        return [
+            CheckResult(
+                "agent_equipment_config_codex_plugin:runtime_identity",
+                False,
+                f"canonical Config runtime must be readable Python: {error}",
+                AGENT_EQUIPMENT_CONFIG_RUNTIME_PATH,
+            )
+        ]
+    found: dict[str, list[object]] = {"EQUIPMENT_ID": [], "EQUIPMENT_VERSION": []}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in found:
+                    found[target.id].append(
+                        node.value.value
+                        if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+                        else None
+                    )
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id in found
+        ):
+            found[node.target.id].append(
+                node.value.value
+                if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+                else None
+            )
+    results: list[CheckResult] = []
+    if len(found["EQUIPMENT_ID"]) != 1 or found["EQUIPMENT_ID"][0] != "agent-equipment-config":
+        results.append(
+            CheckResult(
+                "agent_equipment_config_codex_plugin:runtime_equipment_id",
+                False,
+                "EQUIPMENT_ID must be agent-equipment-config",
+                AGENT_EQUIPMENT_CONFIG_RUNTIME_PATH,
+            )
+        )
+    if len(found["EQUIPMENT_VERSION"]) != 1 or found["EQUIPMENT_VERSION"][0] != AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION:
+        results.append(
+            CheckResult(
+                "agent_equipment_config_codex_plugin:runtime_version",
+                False,
+                f"EQUIPMENT_VERSION must be {AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION}",
+                AGENT_EQUIPMENT_CONFIG_RUNTIME_PATH,
+            )
+        )
+    return results
+
+
 def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult]:
     results: list[CheckResult] = []
     for required_path in AGENT_EQUIPMENT_CONFIG_PLUGIN_REQUIRED_PATHS:
@@ -9018,6 +9197,7 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
     server_version_error = mcp_server_version_ast_result(root)
     if server_version_error is not None:
         results.append(server_version_error)
+    results.extend(config_runtime_identity_ast_results(root))
     results.extend(validate_agent_equipment_config_codex_plugin_inventory(root))
     results.extend(plugin_runtime_file_results(root))
     for name in (*AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_SOURCES, "__init__.py"):
@@ -10631,6 +10811,152 @@ def validate_issue_ops_workflow_executor(root: Path) -> list[CheckResult]:
     return results
 
 
+def validate_external_equipment_dependencies(root: Path) -> list[CheckResult]:
+    results: list[CheckResult] = []
+    adr_ok, adr_detail, adr_path = repo_relative_path_status(
+        root, EXTERNAL_EQUIPMENT_DEPENDENCIES_ADR_PATH, "file"
+    )
+    if not adr_ok:
+        results.append(
+            CheckResult(
+                "external_equipment_dependencies:adr:path",
+                False,
+                adr_detail,
+                EXTERNAL_EQUIPMENT_DEPENDENCIES_ADR_PATH,
+            )
+        )
+    else:
+        adr_visible = markdown_visible_text(adr_path.read_text(encoding="utf-8"))
+        adr_normalized = " ".join(adr_visible.casefold().split())
+        for required_text in EXTERNAL_EQUIPMENT_DEPENDENCIES_ADR_REQUIRED_TEXT:
+            required_normalized = " ".join(required_text.casefold().split())
+            if required_normalized not in adr_normalized:
+                results.append(
+                    CheckResult(
+                        f"external_equipment_dependencies:adr:text:{required_text}",
+                        False,
+                        f"missing {required_text}",
+                        EXTERNAL_EQUIPMENT_DEPENDENCIES_ADR_PATH,
+                    )
+                )
+
+    spec_ok, spec_detail, spec_path = repo_relative_path_status(
+        root, EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_PATH, "file"
+    )
+    if not spec_ok:
+        results.append(
+            CheckResult(
+                "external_equipment_dependencies:spec:path",
+                False,
+                spec_detail,
+                EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_PATH,
+            )
+        )
+    else:
+        spec_markdown = spec_path.read_text(encoding="utf-8")
+        spec_visible = markdown_visible_text(spec_markdown)
+        spec_normalized = " ".join(spec_visible.casefold().split())
+        if " ".join("promotion state: planned".casefold().split()) not in spec_normalized:
+            results.append(
+                CheckResult(
+                    "external_equipment_dependencies:spec:promotion",
+                    False,
+                    "missing Promotion state: planned",
+                    EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_PATH,
+                )
+            )
+        if " ".join("does not implement agent equipment".casefold().split()) not in spec_normalized:
+            results.append(
+                CheckResult(
+                    "external_equipment_dependencies:spec:boundary",
+                    False,
+                    "missing non-implementation boundary",
+                    EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_PATH,
+                )
+            )
+        headings = markdown_heading_texts(spec_markdown)
+        for required_section in EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_REQUIRED_SECTIONS:
+            if normalize_reference_label(required_section) not in headings:
+                results.append(
+                    CheckResult(
+                        f"external_equipment_dependencies:spec:section:{required_section}",
+                        False,
+                        f"missing section: {required_section}",
+                        EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_PATH,
+                    )
+                )
+        for required_text in EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_REQUIRED_TEXT:
+            required_normalized = " ".join(required_text.casefold().split())
+            if required_normalized not in spec_normalized:
+                results.append(
+                    CheckResult(
+                        f"external_equipment_dependencies:spec:text:{required_text}",
+                        False,
+                        f"missing {required_text}",
+                        EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_PATH,
+                    )
+                )
+        for forbidden_claim in FORBIDDEN_SPEC_CLAIMS:
+            forbidden_normalized = " ".join(forbidden_claim.casefold().split())
+            if forbidden_normalized in spec_normalized:
+                results.append(
+                    CheckResult(
+                        f"external_equipment_dependencies:spec:claim:{forbidden_claim}",
+                        False,
+                        f"forbidden readiness claim: {forbidden_claim}",
+                        EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_PATH,
+                    )
+                )
+        for forbidden_text in CONFIG_BUNDLE_FORBIDDEN_TEXT:
+            forbidden_normalized = " ".join(forbidden_text.casefold().split())
+            if forbidden_normalized in spec_normalized:
+                results.append(
+                    CheckResult(
+                        f"external_equipment_dependencies:spec:forbidden:{forbidden_text}",
+                        False,
+                        f"forbidden {forbidden_text}",
+                        EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_PATH,
+                    )
+                )
+
+    for doc_path, expected_link in (
+        (PUBLISHED_EQUIPMENT_DELIVERY_DOC_PATH, "../specs/external-equipment-dependencies/README.md"),
+        (EXTERNAL_EQUIPMENT_DEPENDENCIES_INTEGRATION_DOC_PATH, "../../specs/external-equipment-dependencies/README.md"),
+    ):
+        doc_ok, doc_detail, resolved_doc = repo_relative_path_status(root, doc_path, "file")
+        if not doc_ok:
+            results.append(
+                CheckResult(
+                    f"external_equipment_dependencies:cross_link:{doc_path}",
+                    False,
+                    doc_detail,
+                    doc_path,
+                )
+            )
+            continue
+        links = find_markdown_links(resolved_doc.read_text(encoding="utf-8"))
+        if expected_link not in links:
+            results.append(
+                CheckResult(
+                    f"external_equipment_dependencies:cross_link:{doc_path}",
+                    False,
+                    f"missing cross-link to {expected_link}",
+                    doc_path,
+                )
+            )
+
+    if results:
+        return results
+    return [
+        CheckResult(
+            "external_equipment_dependencies:contract",
+            True,
+            "present",
+            EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_PATH,
+        )
+    ]
+
+
 def validate_specs(root: Path) -> list[CheckResult]:
     results: list[CheckResult] = []
     config_bundle_markdown_parts: list[str] = []
@@ -10907,6 +11233,8 @@ def run(root: Path, *, final_closeout: bool = False) -> list[CheckResult]:
         PUBLISHED_EQUIPMENT_INSPECTION_TEST_PLAN_INDEX_PATH,
         PUBLISHED_EQUIPMENT_SHOP_CARD_INDEX_PATH,
         PUBLISHED_EQUIPMENT_INVENTORY_PATH,
+        EXTERNAL_EQUIPMENT_DEPENDENCIES_ADR_PATH,
+        EXTERNAL_EQUIPMENT_DEPENDENCIES_SPEC_PATH,
         SOURCE_DISPOSITION_PATH,
         HARBOR_JIG_SOURCE_MAP_PATH,
         HARBOR_NEIGHBOR_TOOL_CATALOG_PATH,
@@ -10949,6 +11277,7 @@ def run(root: Path, *, final_closeout: bool = False) -> list[CheckResult]:
         *validate_agent_equipment_config_codex_plugin(root),
         *validate_published_equipment_inventory_view(root),
         *validate_published_equipment_inventory_routing(root),
+        *validate_external_equipment_dependencies(root),
         *validate_examples(root),
         *validate_specs(root),
         *validate_issue_ops_workflow_executor(root),

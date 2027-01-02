@@ -79,6 +79,7 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
             sorted(tool["name"] for tool in tools["result"]["tools"]),
             [
                 "config.apply",
+                "config.capabilities",
                 "config.create_layer",
                 "config.diff",
                 "config.patch",
@@ -1173,3 +1174,86 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
                     self.assertIn("not accessible", responses[idx]["result"]["content"][0]["text"])
             self.assertFalse((missing_root / "created.toml").exists())
             self.assertEqual((missing_root / "stale.toml").read_text(encoding="utf-8"), stale_text)
+
+    def test_server_calls_config_capabilities_matching_initialize_server_info(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_root = Path(tmpdir) / "nonexistent-write-root"
+            responses, stderr, returncode = self.run_server(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "clientInfo": {"name": "agentworks-test", "version": "0"},
+                        },
+                    },
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "config.capabilities", "arguments": {}},
+                    },
+                ],
+                extra_args=["--allowed-root", str(missing_root)],
+            )
+
+        self.assertEqual(returncode, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertEqual(len(responses), 3)
+        server_info = responses[0]["result"]["serverInfo"]
+        tools = {tool["name"]: tool for tool in responses[1]["result"]["tools"]}
+        cap_tool = tools["config.capabilities"]
+        self.assertTrue(cap_tool["annotations"]["readOnlyHint"])
+        self.assertFalse(cap_tool["annotations"]["openWorldHint"])
+        self.assertNotIn("destructiveHint", cap_tool["annotations"])
+
+        call_result = responses[2]["result"]
+        self.assertNotIn("isError", call_result)
+        structured = call_result["structuredContent"]
+        self.assertEqual(structured["tool"], "config.capabilities")
+        self.assertEqual(structured["cli_operation"], "config capabilities")
+        self.assertEqual(structured["read_write_classification"], "read-only")
+        payload = structured["result"]
+        self.assertEqual(payload["equipment_id"], server_info["name"])
+        self.assertEqual(payload["version"], server_info["version"])
+        self.assertEqual(payload["supported_operations"]["mcp"], sorted(tools))
+        self.assertEqual(
+            payload["supported_contracts"],
+            [
+                "agentworks.config.authoring-plan.v1",
+                "agentworks.config.schema-fragment.v1",
+                "agentworks.equipment-capabilities.v1",
+            ],
+        )
+        self.assertNotIn("agentworks.equipment-dependency.v1", payload["supported_contracts"])
+        self.assertEqual(
+            payload["config_capabilities"],
+            {
+                "builtin_fragments": ["issue_tracker_ops"],
+                "explicit_load_only": True,
+                "ambient_discovery_supported": False,
+                "provider_value_resolution": False,
+            },
+        )
+
+    def test_server_rejects_unexpected_arguments_for_config_capabilities(self):
+        responses, stderr, returncode = self.run_server(
+            [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "config.capabilities", "arguments": {"extra": 1}},
+                }
+            ]
+        )
+
+        self.assertEqual(returncode, 0, stderr)
+        self.assertEqual(stderr, "")
+        result = responses[0]["result"]
+        self.assertTrue(result["isError"])
+        self.assertIn("unknown argument(s) for config.capabilities", result["content"][0]["text"])

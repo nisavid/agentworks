@@ -91,10 +91,12 @@ under `mcp/runtime/tools/` (`__init__.py`, `agent_equipment_config.py`, and
 
 When the canonical Config engine or server changes, bump the synchronized
 plugin version across the plugin manifests
-(`.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`) and MCP
-`SERVER_VERSION` (`tools/agent_equipment_config_mcp_server.py`) so
-`claude plugin update` installs the new build rather than reporting the plugin
-as already current, then refresh and verify the snapshot before publishing:
+(`.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`), runtime
+`EQUIPMENT_VERSION` (`tools/agent_equipment_config.py`), MCP `SERVER_VERSION`
+(`tools/agent_equipment_config_mcp_server.py`), and `inventory/equipment.toml`
+`version` so `claude plugin update` installs the new build rather than
+reporting the plugin as already current, then refresh and verify the snapshot
+before publishing:
 
 ```bash
 python3.14 tools/build_agent_equipment_config_plugin.py
@@ -102,7 +104,8 @@ python3.14 tools/build_agent_equipment_config_plugin.py --check
 ```
 
 Repository validation requires byte parity with the canonical sources, checks
-`SERVER_VERSION` AST parity against the manifest version (`0.2.0`), and rejects
+`EQUIPMENT_VERSION`, `SERVER_VERSION`, and `inventory/equipment.toml` version
+parity against the manifest version (`0.2.0`), and rejects
 extra entries—including `__pycache__` directories and `.pyc` files—in both
 runtime directories (the launcher passes `-B` so running the plugin never writes
 bytecode caches under `mcp/runtime/`). For installs that run from a cached
@@ -191,8 +194,13 @@ python3.14 -I -S <installed-plugin-root>/mcp/runtime/tools/agent_equipment_confi
   --requested-behavior advisory
 ```
 
-External equipment dependency declarations, compatibility checks, and install
-or upgrade authority are tracked separately in Agentworks `#218`.
+Use read-only `config.capabilities` (MCP) or `config capabilities` (bundled
+CLI) to inspect canonical `equipment_id`, synchronized `version` (`0.2.0`),
+`supported_contracts`, and operation classifications without reading or writing
+workspace files. The external equipment dependency contract
+(`agentworks.equipment-dependency.v1`) and non-mutating install, upgrade, and
+rollback authority live in
+`specs/external-equipment-dependencies/README.md` (`#218`).
 
 ## Hook Trust
 

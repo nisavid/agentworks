@@ -3636,5 +3636,142 @@ class AgentEquipmentConfigRoutingSkillTests(unittest.TestCase):
         self.assertLess(len(text.splitlines()), 90)
 
 
+class AgentEquipmentConfigCapabilitiesPluginTests(unittest.TestCase):
+    def test_guard_ignores_config_capabilities_across_hosts_and_server_names(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        hook = load_module(repo_root / HOOK_PATH, "config_write_guard_capabilities_test")
+        matcher = re.compile(validator.AGENT_EQUIPMENT_CONFIG_HOOK_MATCHER)
+        tool_names = [
+            "mcp__agent-equipment-config__config.capabilities",
+            "mcp__agent_equipment_config__config.capabilities",
+            "mcp__plugin_agent-equipment-config_agent-equipment-config__config.capabilities",
+            "mcp__plugin_agent_equipment_config_agent_equipment_config__config_capabilities",
+        ]
+        for tool_name in tool_names:
+            self.assertIsNone(matcher.search(tool_name), tool_name)
+            for host in ("claude-code", "codex"):
+                with self.subTest(tool_name=tool_name, host=host):
+                    payload = {
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": tool_name,
+                        "tool_input": {},
+                    }
+                    self.assertIsNone(hook.evaluate(payload, host=host))
+                    completed = subprocess.run(
+                        [sys.executable, "-I", "-S", "-B", str(repo_root / HOOK_PATH), "--host", host],
+                        input=json.dumps(payload),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+                    self.assertEqual(completed.stdout, "")
+                    self.assertEqual(completed.stderr, "")
+
+    def test_launcher_serves_config_capabilities_from_external_workspace(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workspace = Path(tmpdir)
+            messages = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "external-consumer", "version": "1.0.0"},
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "config.capabilities", "arguments": {}},
+                },
+            ]
+            payload = "".join(json.dumps(item, separators=(",", ":")) + "\n" for item in messages)
+            completed = subprocess.run(
+                [sys.executable, "-I", "-S", "-B", str(repo_root / LAUNCHER_PATH)],
+                cwd=workspace,
+                env={},
+                input=payload,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(list(workspace.iterdir()), [])
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stderr, "")
+        responses = [json.loads(line) for line in completed.stdout.splitlines() if line]
+        self.assertEqual(len(responses), 2)
+        server_info = responses[0]["result"]["serverInfo"]
+        cap_result = responses[1]["result"]
+        self.assertNotIn("isError", cap_result)
+        cap_payload = cap_result["structuredContent"]["result"]
+        self.assertEqual(cap_payload["equipment_id"], server_info["name"])
+        self.assertEqual(cap_payload["version"], server_info["version"])
+        self.assertEqual(cap_payload["version"], validator.AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION)
+        self.assertEqual(
+            cap_payload["supported_contracts"],
+            [
+                "agentworks.config.authoring-plan.v1",
+                "agentworks.config.schema-fragment.v1",
+                "agentworks.equipment-capabilities.v1",
+            ],
+        )
+        self.assertNotIn("agentworks.equipment-dependency.v1", cap_payload["supported_contracts"])
+        self.assertEqual(
+            cap_payload["config_capabilities"],
+            {
+                "builtin_fragments": ["issue_tracker_ops"],
+                "explicit_load_only": True,
+                "ambient_discovery_supported": False,
+                "provider_value_resolution": False,
+            },
+        )
+
+    def test_validator_rejects_drifted_runtime_identity_and_inventory_version_or_contracts(self):
+        plugin_tests = AgentEquipmentConfigCodexPluginValidationTests()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            plugin_tests.write_valid_plugin_fixture(root)
+
+            runtime_path = root / "tools/agent_equipment_config.py"
+            runtime_text = runtime_path.read_text(encoding="utf-8")
+            runtime_path.write_text(
+                runtime_text.replace(
+                    'EQUIPMENT_ID = "agent-equipment-config"',
+                    'EQUIPMENT_ID = "wrong-equipment"',
+                ).replace(
+                    'EQUIPMENT_VERSION = "0.2.0"',
+                    'EQUIPMENT_VERSION = "0.1.9"',
+                ),
+                encoding="utf-8",
+            )
+            inventory_path = root / "inventory/equipment.toml"
+            inventory_text = inventory_path.read_text(encoding="utf-8")
+            inventory_path.write_text(
+                inventory_text.replace('version = "0.2.0"', 'version = "0.1.0"').replace(
+                    '  "agentworks.equipment-capabilities.v1",\n',
+                    "",
+                ),
+                encoding="utf-8",
+            )
+
+            results = validator.validate_agent_equipment_config_codex_plugin(root)
+
+        failed = {result.name for result in results if not result.ok}
+        self.assertIn("agent_equipment_config_codex_plugin:runtime_equipment_id", failed)
+        self.assertIn("agent_equipment_config_codex_plugin:runtime_version", failed)
+        self.assertIn("agent_equipment_config_codex_plugin:inventory:version", failed)
+        self.assertIn("agent_equipment_config_codex_plugin:inventory:contracts", failed)
+
+
 if __name__ == "__main__":
     unittest.main()

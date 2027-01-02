@@ -43,6 +43,8 @@ from tools.validate_agentworks_integrity import (
     validate_context,
     validate_documentation_closeout,
     validate_examples,
+    validate_external_equipment_dependencies,
+    validate_published_equipment_delivery,
     validate_forge_routes,
     validate_harness_catalog,
     validate_markdown_links,
@@ -100,6 +102,7 @@ class ValidationBoundaryTests(unittest.TestCase):
         self.assertEqual(inventory["published_equipment_delivery"]["boundary"], "agentworks_integrity")
         self.assertEqual(inventory["agent_equipment_config_codex_plugin"]["boundary"], "agentworks_integrity")
         self.assertEqual(inventory["published_equipment_inventory_view"]["boundary"], "agentworks_integrity")
+        self.assertEqual(inventory["external_equipment_dependencies"]["boundary"], "agentworks_integrity")
         self.assertEqual(inventory["examples"]["boundary"], "equipment_candidate_shape")
         self.assertEqual(inventory["specs"]["boundary"], "equipment_candidate_shape")
         self.assertIn("issue_ops_workflow_executor", inventory)
@@ -16464,6 +16467,147 @@ class SpecValidationTests(unittest.TestCase):
             results = validate_specs(root)
 
         self.assertTrue(all(result.ok for result in results), results)
+
+
+class ExternalEquipmentDependenciesIntegrityTests(unittest.TestCase):
+    def test_validate_published_equipment_delivery_validates_optional_version_and_contracts(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        base_results = validate_published_equipment_delivery(repo_root)
+        self.assertTrue(all(result.ok for result in base_results), base_results)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for rel in (
+                "docs/equipment/shop-cards/demo.md",
+                "docs/equipment/inspection-test-plans/demo.md",
+                "docs/closeout/demo.md",
+                "tools/demo.py",
+            ):
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(
+                    "# Demo\n\n## Fit\n\n## What is stocked\n\n## Delivery status\n\n"
+                    "## Gear-up paths\n\n## Component manifest\n\n## Inspection and evidence\n\n"
+                    "## Support and lifecycle\n\n## Scope\n\n## Subject Under Inspection\n\n"
+                    "## Inspection Checklist\n\n## Test Plan\n\n## Evidence Requirements\n\n"
+                    "## Delivery Surfaces\n\n## Issue Ops Projection\n\n"
+                    "## Validation and Evidence\n\n## Ralph Review Until Clean\n\n"
+                    "## Completion Decision\n\nCompletion status: complete\nDelivery compliance: passed\n",
+                    encoding="utf-8",
+                )
+
+            inventory = root / "inventory/equipment.toml"
+            inventory.parent.mkdir(parents=True, exist_ok=True)
+            inventory.write_text(
+                textwrap.dedent(
+                    """
+                    schema_version = "agentworks.equipment-stock.v1"
+
+                    [[equipment]]
+                    id = "demo"
+                    name = "Demo Equipment"
+                    version = "1.2.3"
+                    contracts = ["agentworks.config.schema-fragment.v1", "agentworks.equipment-capabilities.v1"]
+                    summary = "Demo summary"
+                    promotion_state = "published"
+                    delivery_compliance = "passed"
+                    shop_card = "docs/equipment/shop-cards/demo.md"
+                    inspection_test_plan = "docs/equipment/inspection-test-plans/demo.md"
+                    closeout_record = "docs/closeout/demo.md"
+
+                    [[equipment.components]]
+                    name = "CLI"
+                    kind = "cli"
+                    status = "required"
+                    paths = ["tools/demo.py"]
+                    """
+                ).lstrip(),
+                encoding="utf-8",
+            )
+            valid_results = validate_published_equipment_delivery(root)
+            self.assertTrue(all(result.ok for result in valid_results), valid_results)
+
+            valid_text = inventory.read_text(encoding="utf-8")
+            inventory.write_text(
+                valid_text
+                .replace('version = "1.2.3"', 'version = "not-semver"')
+                .replace(
+                    'contracts = ["agentworks.config.schema-fragment.v1", "agentworks.equipment-capabilities.v1"]',
+                    'contracts = ["dup.v1", "dup.v1"]',
+                ),
+                encoding="utf-8",
+            )
+            invalid_results = validate_published_equipment_delivery(root)
+            failed = {result.name for result in invalid_results if not result.ok}
+            self.assertIn("published_equipment_delivery:equipment:demo:version", failed)
+            self.assertIn("published_equipment_delivery:equipment:demo:contracts", failed)
+
+            inventory.write_text(
+                valid_text.replace('version = "1.2.3"', 'version = "1.2.3\\n"'),
+                encoding="utf-8",
+            )
+            newline_results = validate_published_equipment_delivery(root)
+            newline_failed = {result.name for result in newline_results if not result.ok}
+            self.assertIn("published_equipment_delivery:equipment:demo:version", newline_failed)
+
+            for bad_contracts in (
+                'contracts = [" a.v1 "]',
+                'contracts = ["a.v1", " a.v1 "]',
+                'contracts = ["a .v1"]',
+            ):
+                with self.subTest(bad_contracts=bad_contracts):
+                    inventory.write_text(
+                        valid_text.replace(
+                            'contracts = ["agentworks.config.schema-fragment.v1", "agentworks.equipment-capabilities.v1"]',
+                            bad_contracts,
+                        ),
+                        encoding="utf-8",
+                    )
+                    ws_results = validate_published_equipment_delivery(root)
+                    ws_failed = {result.name for result in ws_results if not result.ok}
+                    self.assertIn("published_equipment_delivery:equipment:demo:contracts", ws_failed)
+
+    def test_validate_external_equipment_dependencies_checks_adr_spec_and_cross_links(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        live_results = validate_external_equipment_dependencies(repo_root)
+        self.assertEqual(
+            live_results,
+            [
+                CheckResult(
+                    "external_equipment_dependencies:contract",
+                    True,
+                    "present",
+                    "specs/external-equipment-dependencies/README.md",
+                )
+            ],
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for rel in (
+                "docs/adr/0024-external-equipment-dependency-contract.md",
+                "specs/external-equipment-dependencies/README.md",
+                "docs/equipment-delivery.md",
+                "docs/equipment/agent-equipment-config-integration.md",
+            ):
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((repo_root / rel).read_bytes())
+
+            (root / "docs/equipment-delivery.md").write_text("# Delivery without cross-link\n", encoding="utf-8")
+            (root / "specs/external-equipment-dependencies/README.md").write_text(
+                "# Spec\n\nPromotion state: planned\nThis spec does not implement Agent Equipment.\n"
+                "It is production-ready, ready for\nproduction, and targets lower-precedence\nlayers.\n",
+                encoding="utf-8",
+            )
+
+            broken = validate_external_equipment_dependencies(root)
+
+        failed = {result.name for result in broken if not result.ok}
+        self.assertIn("external_equipment_dependencies:cross_link:docs/equipment-delivery.md", failed)
+        self.assertIn("external_equipment_dependencies:spec:claim:production-ready", failed)
+        self.assertIn("external_equipment_dependencies:spec:claim:ready for production", failed)
+        self.assertIn("external_equipment_dependencies:spec:forbidden:lower-precedence layers", failed)
 
 
 if __name__ == "__main__":

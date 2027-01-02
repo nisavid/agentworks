@@ -76,6 +76,13 @@ Each `[[equipment]]` record describes one stockable equipment release or slice:
 
 - `id`: stable inventory identifier.
 - `name`: human-readable stock name.
+- `version`: optional synchronized SemVer release version (when present, must
+  match runtime capability introspection and plugin manifests).
+- `contracts`: optional list of canonical contract schema identifiers
+  currently implemented by the stocked equipment (for example,
+  `agentworks.config.schema-fragment.v1` and
+  `agentworks.equipment-capabilities.v1`; planned contracts remain out of stock
+  records until implemented).
 - `summary`: short Wielder and Outfitter-facing description.
 - `promotion_state`: historical Equipment Promotion Path state.
 - `delivery_compliance`: current delivery status under this standard.
@@ -140,3 +147,9 @@ and repo-relative path safety.
 The validator does not infer stock from README copy, docs lists, templates,
 issue labels, or Capability Cards. Stock authority starts at
 `inventory/equipment.toml`.
+
+For external consumers declaring and checking compatibility against stocked
+Agentworks equipment without migrating into Agentworks, see
+[External Equipment Dependencies](../specs/external-equipment-dependencies/README.md)
+and
+[ADR 0024: External Equipment Dependency Contract](adr/0024-external-equipment-dependency-contract.md).

@@ -114,6 +114,9 @@ FIRST_RUN_ONBOARDING_STATUSES = {
 ABSENT = {"presence": "absent"}
 MISSING = object()
 
+EQUIPMENT_ID = "agent-equipment-config"
+EQUIPMENT_VERSION = "0.2.0"
+CAPABILITIES_SCHEMA_VERSION = "agentworks.equipment-capabilities.v1"
 SCHEMA_FRAGMENT_SCHEMA_VERSION = "agentworks.config.schema-fragment.v1"
 RESERVED_FRAGMENT_NAMESPACES = frozenset({"agent_equipment_config"})
 MAX_SCHEMA_FRAGMENT_BYTES = 262_144
@@ -5533,6 +5536,15 @@ MCP_FRAGMENT_BUILDERS: dict[str, Callable[[], SchemaFragment]] = {
     "issue_tracker_ops": issue_tracker_ops_fragment,
 }
 MCP_FRAGMENT_NAMES = sorted(MCP_FRAGMENT_BUILDERS)
+SUPPORTED_CONTRACTS: tuple[str, ...] = tuple(
+    sorted(
+        (
+            AUTHORING_PLAN_SCHEMA,
+            SCHEMA_FRAGMENT_SCHEMA_VERSION,
+            CAPABILITIES_SCHEMA_VERSION,
+        )
+    )
+)
 
 
 def mcp_array_schema(description: str) -> dict[str, Any]:
@@ -5787,11 +5799,97 @@ def mcp_authoring_apply_output_schema() -> dict[str, Any]:
     }
 
 
+def mcp_capabilities_output_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "required": [
+            "schema_version",
+            "equipment_id",
+            "version",
+            "supported_contracts",
+            "supported_surfaces",
+            "auto_install_supported",
+            "supported_operations",
+            "read_write_classifications",
+            "operation_map",
+            "config_capabilities",
+        ],
+        "properties": {
+            "schema_version": {"const": CAPABILITIES_SCHEMA_VERSION},
+            "equipment_id": {"type": "string"},
+            "version": {"type": "string"},
+            "supported_contracts": {"type": "array", "items": {"type": "string"}},
+            "supported_surfaces": {"type": "array", "items": {"type": "string"}},
+            "auto_install_supported": {"type": "boolean"},
+            "supported_operations": {
+                "type": "object",
+                "required": ["cli", "mcp"],
+                "properties": {
+                    "cli": {"type": "array", "items": {"type": "string"}},
+                    "mcp": {"type": "array", "items": {"type": "string"}},
+                },
+                "additionalProperties": False,
+            },
+            "read_write_classifications": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+            },
+            "operation_map": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["cli_operation", "mcp_tool", "read_write_classification", "read_only"],
+                    "properties": {
+                        "cli_operation": {"type": "string"},
+                        "mcp_tool": {"type": "string"},
+                        "read_write_classification": {"type": "string"},
+                        "read_only": {"type": "boolean"},
+                    },
+                    "additionalProperties": False,
+                },
+            },
+            "config_capabilities": {
+                "type": "object",
+                "required": [
+                    "builtin_fragments",
+                    "explicit_load_only",
+                    "ambient_discovery_supported",
+                    "provider_value_resolution",
+                ],
+                "properties": {
+                    "builtin_fragments": {"type": "array", "items": {"type": "string"}},
+                    "explicit_load_only": {"type": "boolean"},
+                    "ambient_discovery_supported": {"type": "boolean"},
+                    "provider_value_resolution": {"type": "boolean"},
+                },
+                "additionalProperties": False,
+            },
+        },
+        "additionalProperties": False,
+    }
+
+
 def mcp_tool_definitions() -> list[dict[str, Any]]:
     load_properties = mcp_load_input_properties(default_requested_behavior="advisory")
     validate_properties = mcp_load_input_properties(default_requested_behavior="mutation")
     authoring_defs = {"authoringChange": mcp_authoring_change_schema()}
     return [
+        mcp_tool_spec(
+            "config.capabilities",
+            title="Config Capabilities",
+            description="Report canonical Agent Equipment Config identity, synchronized version, supported contract schemas, operation surfaces, and read/write classifications without reading or writing config files.",
+            cli_operation="config capabilities",
+            input_schema={
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            output_schema=mcp_capabilities_output_schema(),
+            read_write_classification="read-only",
+            side_effects=[],
+            approval_requirements=[],
+            failure_modes=["input validation failure"],
+        ),
         mcp_tool_spec(
             "config.resolve",
             title="Config Resolve",
@@ -6121,6 +6219,45 @@ def mcp_tool_definition_by_name() -> dict[str, dict[str, Any]]:
     return {tool["name"]: tool for tool in mcp_tool_definitions()}
 
 
+def config_capabilities() -> dict[str, Any]:
+    tools = sorted(mcp_tool_definitions(), key=lambda item: item["name"])
+    cli_operations = sorted(tool["x-agentworks"]["cli_operation"] for tool in tools)
+    mcp_operations = [tool["name"] for tool in tools]
+    read_write_classifications = {
+        tool["name"]: tool["x-agentworks"]["read_write_classification"]
+        for tool in tools
+    }
+    operation_map = [
+        {
+            "cli_operation": tool["x-agentworks"]["cli_operation"],
+            "mcp_tool": tool["name"],
+            "read_write_classification": tool["x-agentworks"]["read_write_classification"],
+            "read_only": bool(tool["annotations"]["readOnlyHint"]),
+        }
+        for tool in tools
+    ]
+    return {
+        "schema_version": CAPABILITIES_SCHEMA_VERSION,
+        "equipment_id": EQUIPMENT_ID,
+        "version": EQUIPMENT_VERSION,
+        "supported_contracts": list(SUPPORTED_CONTRACTS),
+        "supported_surfaces": ["cli", "mcp"],
+        "auto_install_supported": False,
+        "supported_operations": {
+            "cli": cli_operations,
+            "mcp": mcp_operations,
+        },
+        "read_write_classifications": read_write_classifications,
+        "operation_map": operation_map,
+        "config_capabilities": {
+            "builtin_fragments": list(MCP_FRAGMENT_NAMES),
+            "explicit_load_only": True,
+            "ambient_discovery_supported": False,
+            "provider_value_resolution": False,
+        },
+    }
+
+
 def mcp_resolve_schema_ref(schema: dict[str, Any], root_schema: dict[str, Any]) -> dict[str, Any]:
     ref = schema.get("$ref")
     if not isinstance(ref, str):
@@ -6355,6 +6492,8 @@ def mcp_authoring_changes(arguments: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def mcp_call_summary(tool_name: str, payload: dict[str, Any]) -> str:
+    if payload.get("schema_version") == CAPABILITIES_SCHEMA_VERSION:
+        return f"{tool_name}: equipment_id={payload.get('equipment_id')} version={payload.get('version')}"
     if payload.get("operation") == "config propose":
         return f"{tool_name}: candidates={len(payload.get('candidates', []))} refusals={len(payload.get('refusal_codes', []))}"
     if payload.get("plan_surface") == "reviewed-plan":
@@ -6442,7 +6581,9 @@ def call_mcp_tool(
         }:
             raise ConfigError(root_pin_error)
         mcp_validate_arguments(tool, arguments)
-        if name == "config.resolve":
+        if name == "config.capabilities":
+            payload = config_capabilities()
+        elif name == "config.resolve":
             payload = effective_config(
                 mcp_path_list(arguments, "layer_paths"),
                 mcp_fragments(arguments),
@@ -6692,6 +6833,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     config = subparsers.add_parser("config")
     config_subparsers = config.add_subparsers(dest="config_operation", required=True)
+    config_capabilities_parser = config_subparsers.add_parser("capabilities")
+    config_capabilities_parser.set_defaults(
+        operation="config_capabilities",
+        display_operation="config capabilities",
+    )
     config_resolve = config_subparsers.add_parser("resolve")
     add_effective_config_arguments(config_resolve)
     config_resolve.set_defaults(operation="config_resolve", display_operation="config resolve")
@@ -6761,7 +6907,9 @@ def run(
             if not isinstance(raw_forbidden_root, str) or not raw_forbidden_root.strip():
                 raise ConfigError("--forbid-write-root must be a non-empty directory path")
             forbidden_write_roots.append(Path(raw_forbidden_root))
-        if operation == "config_diff":
+        if operation == "config_capabilities":
+            payload = config_capabilities()
+        elif operation == "config_diff":
             before = json.loads(Path(args.before).read_text(encoding="utf-8"))
             after = json.loads(Path(args.after).read_text(encoding="utf-8"))
             payload = config_diff(before, after)

@@ -49,6 +49,9 @@ and Agent Equipment Config has its first published runtime slice.
   precision rules, example dialogue, and ambiguity resolutions.
 - [Agentworks identity](adr/0023-adopt-agentworks-identity.md): the current
   project name, current identifiers, and consumer migration requirements.
+- [External equipment dependency contract](adr/0024-external-equipment-dependency-contract.md):
+  how non-Agentworks equipment declares and checks Agentworks dependencies
+  without adopting the rest of the Works.
 
 ## Tutorials and guided examples
 
@@ -109,6 +112,9 @@ agent equipment.
   current stock, backed by `inventory/equipment.toml`.
 - [Published Equipment Delivery](equipment-delivery.md): stock inventory and
   shop-card standard for delivery-compliant equipment claims.
+- [External Equipment Dependencies](../specs/external-equipment-dependencies/README.md):
+  normative `agentworks.equipment-dependency.v1` and
+  `agentworks.equipment-capabilities.v1` contract for external consumers.
 
 ## Explanation
 
