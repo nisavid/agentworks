@@ -4813,6 +4813,7 @@ class AgentEquipmentConfigTests(unittest.TestCase):
             sorted(tools),
             [
                 "config.apply",
+                "config.capabilities",
                 "config.create_layer",
                 "config.diff",
                 "config.patch",
@@ -4834,6 +4835,17 @@ class AgentEquipmentConfigTests(unittest.TestCase):
             self.assertIn("read_write_classification", tool["x-agentworks"])
             self.assertIn("failure_modes", tool["x-agentworks"])
 
+        self.assertTrue(tools["config.capabilities"]["annotations"]["readOnlyHint"])
+        self.assertFalse(tools["config.capabilities"]["annotations"]["openWorldHint"])
+        self.assertNotIn("destructiveHint", tools["config.capabilities"]["annotations"])
+        self.assertEqual(tools["config.capabilities"]["x-agentworks"]["cli_operation"], "config capabilities")
+        self.assertEqual(tools["config.capabilities"]["x-agentworks"]["read_write_classification"], "read-only")
+        self.assertEqual(tools["config.capabilities"]["x-agentworks"]["side_effects"], [])
+        self.assertEqual(tools["config.capabilities"]["x-agentworks"]["approval_requirements"], [])
+        self.assertEqual(
+            tools["config.capabilities"]["inputSchema"],
+            {"type": "object", "properties": {}, "additionalProperties": False},
+        )
         self.assertTrue(tools["config.resolve"]["annotations"]["readOnlyHint"])
         self.assertEqual(tools["config.resolve"]["x-agentworks"]["cli_operation"], "config resolve")
         self.assertEqual(tools["config.validate"]["x-agentworks"]["cli_operation"], "config validate")
@@ -9084,3 +9096,87 @@ class AgentEquipmentConfigTests(unittest.TestCase):
             self.assertFalse(by_source[second.as_posix()]["write_performed"])
             self.assertEqual(by_source[second.as_posix()]["write_failure"], result["write_failures"][0])
             self.assertIn('mode = "dry-run"', first.read_text(encoding="utf-8"))
+
+    def test_config_capabilities_cli_and_mcp_parity_and_read_only_metadata(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workspace = Path(tmpdir)
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.chdir(workspace):
+                exit_code = agent_equipment_config.run(
+                    ["config", "capabilities"],
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+                mcp_result = agent_equipment_config.call_mcp_tool("config.capabilities", {})
+            self.assertEqual(list(workspace.iterdir()), [])
+
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
+        cli_payload = json.loads(stdout.getvalue())
+        direct_payload = agent_equipment_config.config_capabilities()
+        self.assertNotIn("isError", mcp_result)
+        structured = mcp_result["structuredContent"]
+        self.assertEqual(structured["tool"], "config.capabilities")
+        self.assertEqual(structured["operation"], "config.capabilities")
+        self.assertEqual(structured["cli_operation"], "config capabilities")
+        self.assertEqual(structured["read_write_classification"], "read-only")
+        mcp_payload = structured["result"]
+
+        self.assertEqual(cli_payload, direct_payload)
+        self.assertEqual(mcp_payload, direct_payload)
+        self.assertEqual(agent_equipment_config.redact_for_cli(direct_payload), direct_payload)
+        self.assertEqual(direct_payload["schema_version"], "agentworks.equipment-capabilities.v1")
+        self.assertEqual(direct_payload["equipment_id"], "agent-equipment-config")
+        self.assertEqual(direct_payload["version"], "0.2.0")
+        self.assertEqual(
+            direct_payload["supported_contracts"],
+            [
+                "agentworks.config.authoring-plan.v1",
+                "agentworks.config.schema-fragment.v1",
+                "agentworks.equipment-capabilities.v1",
+            ],
+        )
+        self.assertNotIn("agentworks.equipment-dependency.v1", direct_payload["supported_contracts"])
+        self.assertEqual(direct_payload["supported_surfaces"], ["cli", "mcp"])
+        self.assertFalse(direct_payload["auto_install_supported"])
+        self.assertIn("config capabilities", direct_payload["supported_operations"]["cli"])
+        self.assertIn("config.capabilities", direct_payload["supported_operations"]["mcp"])
+        self.assertEqual(
+            direct_payload["read_write_classifications"]["config.capabilities"],
+            "read-only",
+        )
+        self.assertEqual(
+            direct_payload["read_write_classifications"]["config.apply"],
+            "local write",
+        )
+        self.assertEqual(
+            len(direct_payload["operation_map"]),
+            len(direct_payload["supported_operations"]["mcp"]),
+        )
+        for config_only_key in (
+            "builtin_fragments",
+            "explicit_load_only",
+            "ambient_discovery_supported",
+            "provider_value_resolution",
+        ):
+            self.assertNotIn(config_only_key, direct_payload)
+        self.assertEqual(
+            direct_payload["config_capabilities"],
+            {
+                "builtin_fragments": ["issue_tracker_ops"],
+                "explicit_load_only": True,
+                "ambient_discovery_supported": False,
+                "provider_value_resolution": False,
+            },
+        )
+        self.assertIn("equipment_id=agent-equipment-config", mcp_result["content"][0]["text"])
+        self.assertIn("version=0.2.0", mcp_result["content"][0]["text"])
+
+    def test_mcp_config_capabilities_rejects_unexpected_arguments(self):
+        result = agent_equipment_config.call_mcp_tool("config.capabilities", {"unexpected": True})
+
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["structuredContent"]["tool"], "config.capabilities")
+        self.assertEqual(result["structuredContent"]["read_write_classification"], "read-only")
+        self.assertIn("unknown argument(s) for config.capabilities", result["content"][0]["text"])

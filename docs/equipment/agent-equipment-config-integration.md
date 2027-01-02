@@ -41,6 +41,7 @@ The product operation vocabulary is:
 
 | User intent | Product operation | Current runtime basis |
 | --- | --- | --- |
+| Inspect Config identity, version, contracts, and operations | `config capabilities` | read-only `agentworks.equipment-capabilities.v1` descriptor |
 | Read, explain, and trace effective Config | `config resolve` | `effective-config` |
 | Check readiness without dumping full output | `config validate` | effective-config validation and safety classification |
 | Compare two effective outputs | `config diff` | `config-diff` |
@@ -253,8 +254,8 @@ the Config operation behavior. The standalone stdio wrapper is
 can launch an MCP server, and use the fluent CLI commands as the fallback when
 MCP is unavailable or a command transcript is the clearer evidence surface. The
 current MCP layer classifies
-`config.resolve`, `config.validate`, `config.diff`, `config.propose`,
-`config.patch`, `config.create_layer`, `onboard.config`, and
+`config.capabilities`, `config.resolve`, `config.validate`, `config.diff`,
+`config.propose`, `config.patch`, `config.create_layer`, `onboard.config`, and
 `migrate.config_preview` as read-only or read-only policy decision tools. It
 classifies `config.apply` and `migrate.config_apply` as local writes that
 require the caller intent marker `apply_authority = "operator"` paired with
@@ -342,9 +343,13 @@ writes anchored to `initial_cwd` (never re-anchoring writes to an optional
 `AGENTWORKS_ROOT` checkout) and forbids writes targeting inside the installed
 plugin root. Consumer workspace files and canonical `tools/` checkout files
 outside the plugin bundle never run. Keep behavior in the canonical runtime and
-server, then refresh the plugin snapshot with
+server, keep `EQUIPMENT_VERSION` (`tools/agent_equipment_config.py`),
+`SERVER_VERSION` (`tools/agent_equipment_config_mcp_server.py`), plugin
+manifests, and `inventory/equipment.toml` `version` synchronized, then refresh
+the plugin snapshot with
 `python3.14 tools/build_agent_equipment_config_plugin.py`. Repository
-validation checks byte parity and `SERVER_VERSION` AST parity (`0.2.0`). For
+validation checks byte parity and `EQUIPMENT_VERSION` / `SERVER_VERSION` /
+inventory version parity (`0.2.0`). For
 installs that run from a cached copy (such as GitHub marketplace installs),
 editing or switching a checkout does not change installed code and the plugin
 adopts runtime changes only after an explicit plugin update or reinstall; when
@@ -403,8 +408,13 @@ to Config:
   `python3.14 tools/agent_equipment_config.py` from an Agentworks checkout.
 - **Absent-Config fallback and external dependencies:** when shared Config is
   absent, fall back to the consuming equipment's plain handoff. External
-  equipment dependency declarations, compatibility checks, and install or
-  upgrade authority are tracked separately in `#218`.
+  equipment dependency declarations (`agentworks.equipment-dependency.v1`),
+  compatibility checks using `config capabilities` / `config.capabilities`,
+  missing-vs-unreadable semantics, and non-mutating install, upgrade, and
+  rollback authority are defined in
+  [External Equipment Dependencies](../../specs/external-equipment-dependencies/README.md)
+  and
+  [ADR 0024: External Equipment Dependency Contract](../adr/0024-external-equipment-dependency-contract.md).
 
 Before publishing an integration surface, document:
 

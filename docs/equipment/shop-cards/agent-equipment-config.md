@@ -22,11 +22,11 @@ cross-harness integration surfaces:
 
 - CLI operations in
   [`tools/agent_equipment_config.py`](../../../tools/agent_equipment_config.py)
-  for resolving, validating, diffing, onboarding, proposing, planning,
-  applying reviewed Config changes, and previewing or applying registered
-  migrations, including repeatable `--schema-fragment <path>` loading for
-  declarative `agentworks.config.schema-fragment.v1` JSON and TOML descriptors
-  (`#227`).
+  for reporting capabilities (`config capabilities`), resolving, validating,
+  diffing, onboarding, proposing, planning, applying reviewed Config changes,
+  and previewing or applying registered migrations, including repeatable
+  `--schema-fragment <path>` loading for declarative
+  `agentworks.config.schema-fragment.v1` JSON and TOML descriptors (`#227`).
 - MCP parity through the importable runtime and the standalone stdio server in
   [`tools/agent_equipment_config_mcp_server.py`](../../../tools/agent_equipment_config_mcp_server.py)
   (`serverInfo.version = "0.2.0"`), accepting built-in `fragments` and external
