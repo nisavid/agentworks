@@ -236,8 +236,10 @@ Host identification is explicit and fail-closed via `--host`:
   `supplied_layer_paths` count, and an explicit note that omitted policy layers
   remain unchecked (or that no `layer_paths` were supplied) — and for
   `migrate.config_apply`, noting that any eligible stale file among the
-  supplied `layer_paths` may be rewritten. The confirmation prompt shows the
-  target and the supplied paths, not the values that change.
+  supplied `layer_paths` may be rewritten. For `config.apply`, the confirmation
+  prompt shows the target as the caller wrote it and only the number of
+  `layer_paths`. For `migrate.config_apply`, it shows the supplied paths.
+  Neither shows the values that change.
 - Under `--host codex` (or any omitted, unknown, or extra `--host` argument),
   the guard denies matched MCP local-write tools with
   `permissionDecision: "deny"` because interactive `PreToolUse` confirmation

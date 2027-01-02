@@ -1002,12 +1002,18 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
                     ) + "\n"
 
                 stdout = io.StringIO()
-                code = agent_equipment_config_mcp_server.serve_stdio(
-                    stdin=request_stream(),
-                    stdout=stdout,
-                    allowed_root=root,
-                )
+                with mock.patch.object(
+                    agent_equipment_config,
+                    "load_layers",
+                    side_effect=AssertionError("load_layers must not run after root identity changed"),
+                ) as load_layers_mock:
+                    code = agent_equipment_config_mcp_server.serve_stdio(
+                        stdin=request_stream(),
+                        stdout=stdout,
+                        allowed_root=root,
+                    )
                 self.assertEqual(code, 0)
+                load_layers_mock.assert_not_called()
                 responses = [json.loads(line) for line in stdout.getvalue().splitlines() if line]
                 self.assertEqual(len(responses), 6)
 
@@ -1042,13 +1048,13 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
                 self.assertFalse((decoy_root / "created.toml").exists())
                 self.assertFalse((root / "created.toml").exists())
 
-                # 3. Create-layer plan refused BEFORE reading layer_paths from swapped root.
+                # 3. Create-layer plan refused with root-identity error (load_layers not called).
                 create_plan_resp = responses[3]["result"]
                 self.assertTrue(create_plan_resp.get("isError"), create_plan_resp)
                 self.assertIn("changed device or inode", create_plan_resp["content"][0]["text"])
                 self.assertNotIn("execute", json.dumps(create_plan_resp))
 
-                # 4. Patch plan refused BEFORE reading layer_paths from swapped root.
+                # 4. Patch plan refused with root-identity error (load_layers not called).
                 patch_plan_resp = responses[4]["result"]
                 self.assertTrue(patch_plan_resp.get("isError"), patch_plan_resp)
                 self.assertIn("changed device or inode", patch_plan_resp["content"][0]["text"])
@@ -1067,9 +1073,37 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
         with self.subTest(swap_mode="missing_at_startup"), tempfile.TemporaryDirectory() as tmpdir:
             base = Path(tmpdir).resolve()
             missing_root = base / "not-yet-created"
+            stale_text = (
+                '[agent_equipment_config.layer]\n'
+                'name = "repository policy"\n'
+                'category = "committed durable config"\n\n'
+                '[agent_equipment_config.fragment_versions]\n'
+                'issue_tracker_ops = 1\n\n'
+                '[issue_tracker_ops]\n'
+                'operation_mode = "dry-run"\n'
+                'external_disclosure = "blocked"\n'
+            )
+            fragment = agent_equipment_config.issue_tracker_ops_fragment()
 
             def missing_root_stream():
                 missing_root.mkdir()
+                create_dest = missing_root / "created.toml"
+                stale_file = missing_root / "stale.toml"
+                stale_file.write_text(stale_text, encoding="utf-8")
+                create_plan = agent_equipment_config.create_layer_plan(
+                    [],
+                    [fragment],
+                    destination=create_dest,
+                    layer_name="repository policy",
+                    source_category="committed durable config",
+                    changes=[
+                        {"path": "issue_tracker_ops.mode", "value": "dry-run"},
+                        {"path": "issue_tracker_ops.external_disclosure", "value": "blocked"},
+                    ],
+                    plan_authority="operator",
+                    allowed_root=missing_root,
+                )
+                self.assertEqual(create_plan["refusal_codes"], [])
                 yield json.dumps(
                     {
                         "jsonrpc": "2.0",
@@ -1092,6 +1126,37 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
                     },
                     separators=(",", ":"),
                 ) + "\n"
+                yield json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "config.apply",
+                            "arguments": {
+                                "plan": create_plan,
+                                "apply_authority": "operator",
+                            },
+                        },
+                    },
+                    separators=(",", ":"),
+                ) + "\n"
+                yield json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "migrate.config_apply",
+                            "arguments": {
+                                "layer_paths": [str(stale_file)],
+                                "fragments": ["issue_tracker_ops"],
+                                "apply_authority": "operator",
+                            },
+                        },
+                    },
+                    separators=(",", ":"),
+                ) + "\n"
 
             stdout = io.StringIO()
             code = agent_equipment_config_mcp_server.serve_stdio(
@@ -1101,6 +1166,10 @@ class AgentEquipmentConfigMcpServerTests(unittest.TestCase):
             )
             self.assertEqual(code, 0)
             responses = [json.loads(line) for line in stdout.getvalue().splitlines() if line]
-            self.assertEqual(len(responses), 1)
-            self.assertTrue(responses[0]["result"].get("isError"), responses[0])
-            self.assertIn("not accessible", responses[0]["result"]["content"][0]["text"])
+            self.assertEqual(len(responses), 3)
+            for idx, tool_name in enumerate(("config.create_layer", "config.apply", "migrate.config_apply")):
+                with self.subTest(missing_at_startup_tool=tool_name):
+                    self.assertTrue(responses[idx]["result"].get("isError"), responses[idx])
+                    self.assertIn("not accessible", responses[idx]["result"]["content"][0]["text"])
+            self.assertFalse((missing_root / "created.toml").exists())
+            self.assertEqual((missing_root / "stale.toml").read_text(encoding="utf-8"), stale_text)
