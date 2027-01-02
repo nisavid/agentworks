@@ -253,9 +253,12 @@ plugin and MCP server version (verified by AST), deferring portable root
   the direct bundled CLI with the full layer set), missing
   `apply_authority = "operator"`, or any host other than `--host claude-code`.
   Under `--host claude-code`, when `apply_authority = "operator"` is present and
-  inputs are valid, it returns `permissionDecision: "ask"` naming the tool,
-  target or full numbered `layer_paths`, supplied count, and an omitted-layers
-  warning so Claude Code prompts the operator for confirmation; under
+  inputs are valid, it returns `permissionDecision: "ask"` naming the tool and
+  an omitted-layers warning — showing the caller-written target and the number
+  of supplied `layer_paths` for `config.apply`, or listing the supplied
+  `layer_paths` numbered in full for `migrate.config_apply` (neither shows the
+  values that change) — so Claude Code prompts the operator for confirmation;
+  under
   `--host codex` (or an unidentified host), it emits `permissionDecision: "deny"`
   and routes local writes to the direct bundled CLI. Inside the runtime, local
   write surfaces open the canonical write root component-by-component with

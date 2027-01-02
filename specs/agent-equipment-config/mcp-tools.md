@@ -44,9 +44,12 @@ and `migrate.config_apply` calls missing the caller intent marker
 whitespace, disallowed characters, or `migrate.config_apply` calls exceeding
 the 8-layer (`LAYER_PRECEDENCE`) MCP guard limit (directing operators to run
 `migrate config apply` through the direct bundled CLI with the full layer
-set), and returns `permissionDecision: "ask"` (listing every supplied
+set), and returns `permissionDecision: "ask"` when valid (for `config.apply`,
+showing the caller-written target, the number of supplied `layer_paths`, and an
+omitted-layers warning; for `migrate.config_apply`, listing every supplied
 `layer_paths` entry numbered in full and warning that omitted policy layers
-remain unchecked) when valid. On Codex (and any unidentified host), it denies
+remain unchecked; neither shows the values that change). On Codex (and any
+unidentified host), it denies
 matched MCP local-write calls and routes operators to the direct bundled CLI. Refresh the snapshot with
 `tools/build_agent_equipment_config_plugin.py` when canonical sources change;
 repository validation enforces byte parity, clean runtime directories, and

@@ -88,8 +88,11 @@ bundle.
   caller intent marker `apply_authority = "operator"`, malformed/non-UTF-8
   input, boundary whitespace, disallowed characters, or `migrate.config_apply`
   calls exceeding the 8-layer (`LAYER_PRECEDENCE`) MCP guard limit, returns
-  `"ask"` with full numbered path disclosure and an omitted-layers warning on
-  Claude Code when valid, and denies MCP local writes on Codex (and any
+  `"ask"` on Claude Code when valid (showing the caller-written target, the
+  number of supplied `layer_paths`, and an omitted-layers warning for
+  `config.apply`, or listing the supplied `layer_paths` numbered in full with
+  an omitted-layers warning for `migrate.config_apply`; neither shows the
+  values that change), and denies MCP local writes on Codex (and any
   unidentified host) with guidance to use the direct bundled CLI.
 - External declarative schema fragments (`agentworks.config.schema-fragment.v1`)
   from `#227` resolve and validate over stdio JSON-RPC through the decoupled
