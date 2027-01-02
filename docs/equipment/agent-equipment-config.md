@@ -38,7 +38,7 @@ and the current runtime.
 - Plain Issue Tracker Ops handoff:
   `templates/config/issue-tracker-ops-plain-handoff.toml`
 - Generic config template: `templates/config/example.toml`
-- Codex plugin: `plugins/agent-equipment-config/`
+- Cross-harness plugin bundle: `plugins/agent-equipment-config/`
 
 The runtime reads local files supplied by the caller and emits JSON to stdout.
 It does not discover files by itself, resolve secret values, mutate external
@@ -77,21 +77,48 @@ The server is a protocol wrapper around the importable runtime. It does not
 discover config paths, resolve secret values, call networks, or add a separate
 Config product surface. Use the CLI commands above when the harness cannot
 launch an MCP server or when command output is the clearer review artifact.
-Local-write MCP tools still require their per-call authority and host approval
-friction before a mutation-capable call.
+Local-write MCP tools require the caller intent marker
+`apply_authority = "operator"` alongside operator confirmation (such as Claude
+Code's guard hook `"ask"` prompt or direct CLI operator execution; Codex's
+guard hook denies MCP local writes and routes them to the direct bundled CLI),
+write-target containment (`.toml` under the operator-anchored root without
+symlinks), and optional `layer_paths` policy-layer evaluation.
 
-The Codex plugin in `plugins/agent-equipment-config/` equips a thin routing
-skill, plugin-local MCP launcher, and `PreToolUse` guard hook. Its launcher
-prefers `AGENTWORKS_ROOT` when it points at this repository, then searches the
-current working directory and ancestors for the server marker
-(`tools/agent_equipment_config_mcp_server.py`), inventory marker
-(`inventory/equipment.toml`), and repo marketplace marker
-(`.agents/plugins/marketplace.json`). It uses the resolved checkout as the data
-working directory and executes its installed runtime snapshot with Python
-`-I -S`. Checkout edits do not change installed code; update or reinstall the
-plugin to adopt a new snapshot. Its guard hook denies Config local-write MCP calls that
-omit `apply_authority = "operator"`; Codex hook trust and MCP approval prompts
-remain host policy surfaces.
+The plugin in `plugins/agent-equipment-config/` equips a thin routing skill,
+plugin-local MCP launcher, bundled runtime snapshot (`0.2.0`), and `PreToolUse`
+guard hook with manifests for Claude Code (`.claude-plugin/plugin.json` and
+repo `.claude-plugin/marketplace.json`) and Codex (`.codex-plugin/plugin.json`,
+`.codex-plugin/mcp.json`, `.codex-plugin/hooks.json`, and repo
+`.agents/plugins/marketplace.json`), plus documented projections and CLI
+fallback for Antigravity and Pi. A portable root `plugin.json` is deferred
+alongside Codex Agent-Plugins alignment and `#218` so it does not hijack Codex
+manifest discovery before Codex and `#218` align. Its launcher runs from any
+external consumer workspace without requiring `AGENTWORKS_ROOT` or Agentworks
+checkout markers; when `AGENTWORKS_ROOT` or an ancestor directory matches the
+Agentworks checkout markers (`tools/agent_equipment_config_mcp_server.py`,
+`inventory/equipment.toml`, and `.agents/plugins/marketplace.json`), it changes
+directory to that checkout, and otherwise stays in the caller's working
+directory. It validates that the bundled runtime contains only the expected
+symlink-free files (failing closed on `__pycache__` or `.pyc` entries), then
+executes only the bundled snapshot with Python `-I -S -B` and a minimal
+environment. For installs that run from a cached copy (such as GitHub
+marketplace installs), editing or switching a checkout does not change
+installed code; update or reinstall the plugin to adopt a new snapshot. When a
+marketplace is registered from a local checkout path in Claude Code and the
+plugin is installed from it, Claude Code loads the plugin files in place from
+that checkout at session start rather than from a cached copy (if the
+`agentworks` marketplace is already registered from GitHub, remove or
+re-register it first to switch sources). Each supported
+hook harness loads its own `PreToolUse` hook file (`hooks/hooks.json` using
+`${CLAUDE_PLUGIN_ROOT}` with `--host claude-code` in Claude Code,
+`.codex-plugin/hooks.json` using `${PLUGIN_ROOT}` with `--host codex` in
+Codex); on Claude Code the guard denies Config local-write MCP calls that omit
+`apply_authority = "operator"` (or send invalid/non-UTF-8 input) and returns
+`"ask"` to prompt the operator when `apply_authority = "operator"` is present,
+while on Codex (and any unidentified host) it denies MCP local writes and
+directs operators to the direct bundled CLI. The runtime checks
+`apply_authority = "operator"` and write-target containment across every
+harness. Hook trust and MCP approval prompts remain host policy surfaces.
 
 ## Load contract
 
@@ -293,13 +320,15 @@ unsupported source categories.
 
 MCP callers pass explicit `layer_paths`, optional `plain_handoff_paths`,
 built-in `fragments` and/or declarative external `fragment_paths`, and the
-requested behavior. `config.apply` accepts optional `fragment_paths` alongside
-`plan` and `apply_authority` to validate external namespaces in reviewed plans.
-`config.diff` accepts typed `before` and `after` effective-config objects.
-`migrate.config_apply` uses the migration apply gates for eligible source
-category, trusted provenance, usable projected Config, final source precondition
-checking, and audit output. The MCP tool also requires per-call
-`apply_authority = "operator"`. See [Migration apply](#migration-apply) for
+requested behavior. `config.apply` accepts optional `layer_paths` and optional
+`fragment_paths` alongside `plan` and caller intent marker `apply_authority`
+so Policy Authority locks in other layers are enforced when supplied and
+external namespaces are validated at apply time. `config.diff` accepts typed `before` and `after`
+effective-config objects. `migrate.config_apply` uses the migration apply gates
+for eligible source category, trusted provenance, write-target containment,
+usable projected Config, final source precondition checking, and audit output.
+The MCP tool also requires caller intent marker `apply_authority = "operator"`
+paired with operator confirmation. See [Migration apply](#migration-apply) for
 detailed gate definitions and satisfaction criteria for `migrate.config_apply`;
 `config.diff` remains a read-only comparison of supplied effective-config
 objects.
@@ -468,12 +497,20 @@ python3.14 tools/agent_equipment_config.py config patch \
 
 A local-only operator target follows the same reviewed plan contract, but the
 source category and audit evidence classify it as local evidence, not project
-truth. Set `OPERATOR_CONFIG` to a caller-discovered local-only directory and do
-not commit it as project policy:
+truth. Local write planning and apply default to anchoring `.toml` targets under
+resolved `Path.cwd()` (with no `..` path segments and no symlink between the
+root and the target); when targeting a
+caller-discovered local-only directory outside `Path.cwd()`, pass explicit
+`--allowed-root "$OPERATOR_CONFIG"` on the CLI (MCP exposes no caller override
+for the write anchor—absolute paths outside the MCP server's anchored root work
+for read-only MCP calls, while local writes outside that root require the
+bundled CLI with `--allowed-root <dir>`). Do not commit `OPERATOR_CONFIG` files
+as project policy:
 
 ```bash
 python3.14 tools/agent_equipment_config.py create-layer \
   --destination "$OPERATOR_CONFIG/agent-equipment.toml" \
+  --allowed-root "$OPERATOR_CONFIG" \
   --layer-name "user/operator local overrides" \
   --source-category "local-only operator config" \
   --issue-tracker-ops \
@@ -508,6 +545,7 @@ Apply can also read the reviewed plan from stdin:
 ```bash
 python3.14 tools/agent_equipment_config.py create-layer \
   --destination "$OPERATOR_CONFIG/agent-equipment.toml" \
+  --allowed-root "$OPERATOR_CONFIG" \
   --layer-name "user/operator local overrides" \
   --source-category "local-only operator config" \
   --issue-tracker-ops \
@@ -516,6 +554,7 @@ python3.14 tools/agent_equipment_config.py create-layer \
   --plan-authority operator |
 python3.14 tools/agent_equipment_config.py config apply \
   --plan - \
+  --allowed-root "$OPERATOR_CONFIG" \
   --apply-authority operator
 ```
 
@@ -591,10 +630,19 @@ any source mutation through its own audited path.
 A source write must have explicit intent, selected source target, reviewable
 diff or change set, provenance, applicable authority, schema and semantic
 validation, a clean Config Safety Status for the requested behavior, final
-source precondition checking, and audit records. Refusals must identify the
-source, category, namespace, authority evidence, and reason. A write must stop
-when it would cross source ownership, secret, authority, validation, or
-harness-support boundaries.
+source precondition checking, and audit records. Local write targets must end
+in `.toml`, stay inside the operator-anchored root (default resolved
+`Path.cwd()`, overridable on the CLI with `--allowed-root <dir>`, never
+overridable by MCP callers, and—for launcher-started MCP—never targeting inside
+the installed plugin root), contain no `..` path segments, and have no symlink
+between the root and the target. Direct CLI execution does not forbid the
+plugin root automatically; pass `--forbid-write-root <dir>` to get the same
+protection. Atomic no-replace creation for `create-layer` requires hard-link
+support in the destination filesystem; otherwise fails without writing. Target
+reads normalize `\r\n` line endings to `\n` and refuse bare `\r` carriage
+returns. Refusals must identify the source, category, namespace, authority
+evidence, and reason. A write must stop when it would cross source ownership,
+secret, authority, validation, or harness-support boundaries.
 
 The current authoring surfaces use deterministic JSON reviewed plan artifacts.
 `config propose` stays target-agnostic. `config patch` selects one existing

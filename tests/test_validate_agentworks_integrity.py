@@ -12998,6 +12998,7 @@ class PublishedEquipmentDeliveryValidationTests(unittest.TestCase):
             "Runtime and integration docs": "required",
             "Example config layers": "optional",
             "Codex plugin": "required",
+            "Cross-harness plugin manifests": "required",
             "Config routing skill": "required",
             "Codex gear-up validation": "required",
             "Secret value resolution": "unavailable",

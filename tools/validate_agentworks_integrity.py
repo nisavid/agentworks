@@ -131,7 +131,7 @@ VALIDATION_INVENTORY = [
     {
         "check": "agent_equipment_config_codex_plugin",
         "boundary": "agentworks_integrity",
-        "relationship": "Top-level validation for the repo marketplace, Codex plugin manifest, MCP launcher, guard hook, and routing skill for Agent Equipment Config.",
+        "relationship": "Top-level validation for the repo marketplaces, cross-harness plugin manifests, decoupled MCP launcher, guard hook, and routing skill for Agent Equipment Config.",
     },
     {
         "check": "published_equipment_inventory_view",
@@ -1626,12 +1626,26 @@ PUBLISHED_EQUIPMENT_EMPTY_STOCK_SENTENCE = (
     "No stocked equipment is recorded in `inventory/equipment.toml` yet."
 )
 AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT = "plugins/agent-equipment-config"
+AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION = "0.2.0"
 AGENT_EQUIPMENT_CONFIG_PLUGIN_MARKETPLACE_PATH = ".agents/plugins/marketplace.json"
+AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH = ".claude-plugin/marketplace.json"
 AGENT_EQUIPMENT_CONFIG_PLUGIN_MANIFEST_PATH = (
     f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.codex-plugin/plugin.json"
 )
-AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH = f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.mcp.json"
+AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH = (
+    f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.claude-plugin/plugin.json"
+)
+AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH = (
+    f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.codex-plugin/mcp.json"
+)
+AGENT_EQUIPMENT_CONFIG_PLUGIN_FORBIDDEN_ROOT_PATHS = (
+    f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.mcp.json",
+    f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/plugin.json",
+)
 AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH = f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/hooks/hooks.json"
+AGENT_EQUIPMENT_CONFIG_PLUGIN_CODEX_HOOKS_PATH = (
+    f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/.codex-plugin/hooks.json"
+)
 AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH = (
     f"{AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT}/hooks/config_write_guard.py"
 )
@@ -1654,9 +1668,12 @@ AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_PATHS = [
 AGENT_EQUIPMENT_CONFIG_PLUGIN_REQUIRED_PATHS = [
     *AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_PATHS,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_MARKETPLACE_PATH,
+    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_MANIFEST_PATH,
+    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
+    AGENT_EQUIPMENT_CONFIG_PLUGIN_CODEX_HOOKS_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_LAUNCHER_PATH,
     AGENT_EQUIPMENT_CONFIG_PLUGIN_SKILL_PATH,
@@ -1669,11 +1686,18 @@ AGENT_EQUIPMENT_CONFIG_PLUGIN_STOCK_COMPONENT_PATHS = {
             AGENT_EQUIPMENT_CONFIG_PLUGIN_MARKETPLACE_PATH,
             AGENT_EQUIPMENT_CONFIG_PLUGIN_MANIFEST_PATH,
             AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH,
-            AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
+            AGENT_EQUIPMENT_CONFIG_PLUGIN_CODEX_HOOKS_PATH,
             AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH,
             AGENT_EQUIPMENT_CONFIG_PLUGIN_LAUNCHER_PATH,
             *AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_PATHS,
             AGENT_EQUIPMENT_CONFIG_PLUGIN_README_PATH,
+        }
+    ),
+    "Cross-harness plugin manifests": frozenset(
+        {
+            AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+            AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+            AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
         }
     ),
     "Config routing skill": frozenset({AGENT_EQUIPMENT_CONFIG_PLUGIN_SKILL_PATH}),
@@ -1686,12 +1710,13 @@ AGENT_EQUIPMENT_CONFIG_PLUGIN_STOCK_COMPONENT_PATHS = {
 }
 AGENT_EQUIPMENT_CONFIG_PLUGIN_STOCK_COMPONENT_KINDS = {
     "Codex plugin": "plugin",
+    "Cross-harness plugin manifests": "plugin",
     "Config routing skill": "skill",
     "Codex gear-up validation": "validation",
 }
 AGENT_EQUIPMENT_CONFIG_MCP_WRITE_TOOLS = ["config.apply", "migrate.config_apply"]
 AGENT_EQUIPMENT_CONFIG_HOOK_MATCHER = (
-    r"mcp__agent[-_]equipment[-_]config__(config[._]apply|migrate[._]config[._]apply)"
+    r"mcp__(plugin[-_]agent[-_]equipment[-_]config[-_])?agent[-_]equipment[-_]config__(config[._]apply|migrate[._]config[._]apply)"
 )
 AGENT_EQUIPMENT_CONFIG_GUARD_OUTPUT_LIMIT_BYTES = 8192
 PUBLISHED_EQUIPMENT_PROMOTION_STATES = {
@@ -7071,6 +7096,11 @@ from pathlib import Path
 
 REPO_SERVER = Path("tools/agent_equipment_config_mcp_server.py")
 BUNDLED_SERVER = Path("runtime/tools/agent_equipment_config_mcp_server.py")
+BUNDLED_RUNTIME_FILES = (
+    "__init__.py",
+    "agent_equipment_config.py",
+    "agent_equipment_config_mcp_server.py",
+)
 REPO_MARKER = Path("inventory/equipment.toml")
 MARKETPLACE_MARKER = Path(".agents/plugins/marketplace.json")
 SERVER_ENV_VAR_NAMES = ("AGENTWORKS_ROOT",)
@@ -7079,7 +7109,7 @@ SERVER_ENV_VAR_NAMES = ("AGENTWORKS_ROOT",)
 def has_agentworks_marketplace(candidate: Path) -> bool:
     try:
         data = json.loads((candidate / MARKETPLACE_MARKER).read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return False
     if not isinstance(data, dict) or data.get("name") != "agentworks":
         return False
@@ -7106,8 +7136,11 @@ def candidate_is_agentworks_root(candidate: Path) -> bool:
 
 def find_agentworks_root(*, env_root: str | None = None, start_dir: Path | None = None) -> Path | None:
     if env_root:
-        env_candidate = Path(env_root).expanduser()
-        if candidate_is_agentworks_root(env_candidate):
+        try:
+            env_candidate = Path(env_root).expanduser()
+        except (OSError, RuntimeError):
+            env_candidate = None
+        if env_candidate is not None and candidate_is_agentworks_root(env_candidate):
             return env_candidate.resolve()
     current = (start_dir if start_dir is not None else Path.cwd()).expanduser().resolve()
     if candidate_is_agentworks_root(current):
@@ -7115,6 +7148,54 @@ def find_agentworks_root(*, env_root: str | None = None, start_dir: Path | None 
     for candidate in current.parents:
         if candidate_is_agentworks_root(candidate):
             return candidate.resolve()
+    return None
+
+
+def bundled_server_path() -> Path | None:
+    mcp_dir = Path(__file__).resolve().parent
+    runtime_dir = mcp_dir / "runtime"
+    tools_dir = runtime_dir / "tools"
+    if (
+        runtime_dir.is_symlink()
+        or not runtime_dir.is_dir()
+        or tools_dir.is_symlink()
+        or not tools_dir.is_dir()
+    ):
+        return None
+    try:
+        runtime_entries = list(runtime_dir.iterdir())
+        tools_entries = list(tools_dir.iterdir())
+    except OSError:
+        return None
+    if any(entry.name != "tools" for entry in runtime_entries):
+        return None
+    if {entry.name for entry in tools_entries} != set(BUNDLED_RUNTIME_FILES):
+        return None
+    for name in BUNDLED_RUNTIME_FILES:
+        entry = tools_dir / name
+        if entry.is_symlink() or not entry.is_file():
+            return None
+        try:
+            entry.resolve(strict=True).relative_to(mcp_dir)
+        except (OSError, ValueError):
+            return None
+    return tools_dir / BUNDLED_SERVER.name
+
+
+def resolve_python_executable() -> str | None:
+    if sys.executable:
+        try:
+            candidate = Path(sys.executable).resolve(strict=True)
+        except OSError:
+            candidate = None
+        if candidate is not None and candidate.is_file():
+            return str(candidate)
+    try:
+        fallback = Path("/proc/self/exe").resolve(strict=True)
+    except OSError:
+        return None
+    if fallback.is_file() and os.access(fallback, os.X_OK):
+        return str(fallback)
     return None
 
 
@@ -7128,33 +7209,54 @@ def server_environment() -> dict[str, str]:
 
 def launch(argv: list[str] | None = None) -> int:
     _argv = argv if argv is not None else sys.argv[1:]
+    try:
+        initial_cwd = Path.cwd().resolve(strict=True)
+    except OSError as error:
+        print(
+            f"Agent Equipment Config MCP launcher could not resolve current working directory: {error}",
+            file=sys.stderr,
+        )
+        return 2
     root = find_agentworks_root(
         env_root=os.environ.get("AGENTWORKS_ROOT"),
     )
-    if root is None:
+    server = bundled_server_path()
+    if server is None:
         print(
-            "Agent Equipment Config MCP launcher could not find an Agentworks "
-            "checkout. Set AGENTWORKS_ROOT to the checkout containing "
-            "tools/agent_equipment_config_mcp_server.py.",
+            "Agent Equipment Config MCP launcher could not find a complete, "
+            f"symlink-free runtime bundle near {BUNDLED_SERVER} in the installed "
+            "plugin. Reinstall the plugin.",
             file=sys.stderr,
         )
         return 2
 
-    server = Path(__file__).resolve().parent / BUNDLED_SERVER
-    if not all((server.parent / name).is_file() for name in ("__init__.py", "agent_equipment_config.py", server.name)):
+    python_executable = resolve_python_executable()
+    if python_executable is None:
         print(
-            "Agent Equipment Config MCP launcher could not find the complete runtime bundle near "
-            f"{BUNDLED_SERVER} in the installed plugin. Reinstall the plugin.",
+            "Agent Equipment Config MCP launcher could not resolve an executable "
+            "Python interpreter path.",
             file=sys.stderr,
         )
         return 2
 
-    os.chdir(root)
-    python_executable = str(Path(sys.executable).resolve())
+    plugin_root = Path(__file__).resolve().parent.parent
+    if root is not None:
+        os.chdir(root)
     try:
         os.execve(
             python_executable,
-            [python_executable, "-I", "-S", str(server), *_argv],
+            [
+                python_executable,
+                "-I",
+                "-S",
+                "-B",
+                str(server),
+                *_argv,
+                "--allowed-root",
+                str(initial_cwd),
+                "--forbid-write-root",
+                str(plugin_root),
+            ],
             server_environment(),
         )
     except OSError as error:
@@ -7176,12 +7278,33 @@ from __future__ import annotations
 
 import json
 import re
+import signal
 import sys
+import unicodedata
 from typing import Any
 
 
-CONFIG_SERVER_NAME = "agent_equipment_config"
+CONFIG_SERVER_NAMES = {
+    "agent_equipment_config",
+    "plugin_agent_equipment_config_agent_equipment_config",
+}
 WRITE_TOOLS = {"config_apply", "migrate_config_apply"}
+SUPPORTED_HOSTS = frozenset({"claude-code", "codex"})
+GUARD_TIMEOUT_SECONDS = 4
+MAX_PLAN_KIND_LENGTH = 64
+MAX_TARGET_LENGTH = 200
+MAX_MIGRATION_LAYER_PATHS = 8
+MAX_DECISION_OUTPUT_BYTES = 8192
+DISALLOWED_UNICODE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
+CONFLICTING_TOP_LEVEL_KEYS = frozenset({"plan", "layer_paths", "apply_authority"})
+
+
+class GuardTimeoutError(BaseException):
+    pass
+
+
+def handle_alarm(signum: int, frame: Any) -> None:
+    raise GuardTimeoutError("Agent Equipment Config guard hook timed out while evaluating tool call.")
 
 
 def normalized_tool_name(value: str) -> str:
@@ -7189,78 +7312,294 @@ def normalized_tool_name(value: str) -> str:
     return re.sub(r"_+", "_", normalized)
 
 
-def is_config_local_write_tool(tool_name: str) -> bool:
+def matched_config_local_write_tool(tool_name: str) -> str | None:
     parts = tool_name.split("__", 2)
     if len(parts) != 3 or parts[0] != "mcp":
-        return False
+        return None
     server, tool = parts[1], parts[2]
-    return normalized_tool_name(server) == CONFIG_SERVER_NAME and normalized_tool_name(tool) in WRITE_TOOLS
+    if normalized_tool_name(server) not in CONFIG_SERVER_NAMES:
+        return None
+    normalized_tool = normalized_tool_name(tool)
+    if normalized_tool not in WRITE_TOOLS:
+        return None
+    return normalized_tool
 
 
-def tool_input(payload: dict[str, Any]) -> dict[str, Any]:
+def tool_input(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     value = payload.get("tool_input")
     if not isinstance(value, dict):
         value = payload.get("arguments")
     if not isinstance(value, dict):
-        value = {}
+        return {}, None
     nested_arguments = value.get("arguments")
     if isinstance(nested_arguments, dict):
-        return nested_arguments
-    return value
+        if any(key in value for key in CONFLICTING_TOP_LEVEL_KEYS):
+            return None, (
+                "Agent Equipment Config guard hook denied call combining nested arguments "
+                "with top-level plan, layer_paths, or apply_authority."
+            )
+        return nested_arguments, None
+    return value, None
 
 
-def deny_decision(
-    reason: str = 'Agent Equipment Config local-write MCP tools require apply_authority = "operator".',
-) -> dict[str, Any]:
+def has_disallowed_characters(value: str) -> bool:
+    for ch in value:
+        if not ch.isprintable() or unicodedata.category(ch) in DISALLOWED_UNICODE_CATEGORIES:
+            return True
+    return False
+
+
+def parse_host_arg(argv: list[str]) -> str | None:
+    if len(argv) == 2 and argv[0] == "--host" and argv[1] in SUPPORTED_HOSTS:
+        return argv[1]
+    return None
+
+
+def validate_summary_text(value: str, *, limit: int) -> tuple[str | None, str | None]:
+    if len(value) > limit:
+        return None, f"exceeds maximum length of {limit} characters"
+    if has_disallowed_characters(value):
+        return None, "contains disallowed control, format, or non-printable characters"
+    if value != value.strip():
+        return None, "contains leading or trailing whitespace"
+    return value, None
+
+
+def hook_decision(permission_decision: str, reason: str) -> dict[str, Any]:
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
+            "permissionDecision": permission_decision,
             "permissionDecisionReason": reason,
         }
     }
 
 
-def evaluate(payload: dict[str, Any]) -> dict[str, Any] | None:
-    if payload.get("hook_event_name") not in {None, "PreToolUse"}:
-        return None
+def deny_decision(
+    reason: str = 'Agent Equipment Config local-write MCP tools require caller intent marker apply_authority = "operator".',
+) -> dict[str, Any]:
+    return hook_decision("deny", reason)
+
+
+def host_deny_decision(host: str | None) -> dict[str, Any]:
+    if host == "codex":
+        return deny_decision(
+            "Agent Equipment Config MCP local writes are denied on Codex because interactive "
+            "PreToolUse confirmation prompts are not enforced there; run local writes through "
+            "the direct bundled CLI instead."
+        )
+    return deny_decision(
+        "Agent Equipment Config MCP local writes are denied for an unidentified host because "
+        "interactive PreToolUse confirmation prompts cannot be verified; run local writes "
+        "through the direct bundled CLI instead."
+    )
+
+
+def ask_decision(write_tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    if write_tool == "config_apply":
+        plan = arguments.get("plan")
+        if plan is not None and not isinstance(plan, dict):
+            return deny_decision("Agent Equipment Config guard hook received invalid plan object.")
+        raw_plan_kind = plan.get("plan_kind") if isinstance(plan, dict) else None
+        raw_source_target = plan.get("source_target") if isinstance(plan, dict) else None
+        if raw_plan_kind is None:
+            cleaned_kind = ""
+        elif not isinstance(raw_plan_kind, str):
+            return deny_decision("Agent Equipment Config guard hook received invalid plan_kind.")
+        else:
+            cleaned_kind, error = validate_summary_text(raw_plan_kind, limit=MAX_PLAN_KIND_LENGTH)
+            if error is not None or cleaned_kind is None:
+                return deny_decision(f"Agent Equipment Config guard hook denied plan_kind: {error}.")
+        if raw_source_target is None:
+            cleaned_target = ""
+        elif not isinstance(raw_source_target, str):
+            return deny_decision("Agent Equipment Config guard hook received invalid source_target.")
+        else:
+            cleaned_target, error = validate_summary_text(raw_source_target, limit=MAX_TARGET_LENGTH)
+            if error is not None or cleaned_target is None:
+                return deny_decision(f"Agent Equipment Config guard hook denied source_target: {error}.")
+        layer_paths = arguments.get("layer_paths")
+        if layer_paths is None:
+            policy_note = "no layer_paths supplied; locks in other layers not checked"
+        elif not isinstance(layer_paths, list):
+            return deny_decision("Agent Equipment Config guard hook received invalid layer_paths.")
+        else:
+            for entry in layer_paths:
+                if not isinstance(entry, str) or not entry:
+                    return deny_decision(
+                        "Agent Equipment Config guard hook denied empty or non-string layer_paths entry."
+                    )
+                if has_disallowed_characters(entry):
+                    return deny_decision(
+                        "Agent Equipment Config guard hook denied layer_paths entry with disallowed characters."
+                    )
+                if entry != entry.strip():
+                    return deny_decision(
+                        "Agent Equipment Config guard hook denied layer_paths entry: contains leading or trailing whitespace."
+                    )
+            if layer_paths:
+                policy_note = f"supplied_layer_paths={len(layer_paths)}; omitted policy layers remain unchecked"
+            else:
+                policy_note = "no layer_paths supplied; locks in other layers not checked"
+        operation = cleaned_kind or "local write"
+        target = cleaned_target or "unspecified target"
+        reason = (
+            f"Operator confirmation required for config.apply ({operation}) "
+            f"targeting {target} ({policy_note})."
+        )
+    else:
+        layer_paths = arguments.get("layer_paths")
+        supplied_paths: list[str] = []
+        if layer_paths is not None:
+            if not isinstance(layer_paths, list):
+                return deny_decision("Agent Equipment Config guard hook received invalid layer_paths.")
+            if len(layer_paths) > MAX_MIGRATION_LAYER_PATHS:
+                return deny_decision(
+                    f"Agent Equipment Config guard hook denied migrate.config_apply with {len(layer_paths)} layer_paths: "
+                    f"exceeds the {MAX_MIGRATION_LAYER_PATHS}-layer MCP guard limit. "
+                    "Run migrate config apply through the direct bundled CLI with the full layer set instead."
+                )
+            for entry in layer_paths:
+                if not isinstance(entry, str):
+                    return deny_decision(
+                        "Agent Equipment Config guard hook received non-string migrate.config_apply layer_paths entry."
+                    )
+                cleaned_entry, error = validate_summary_text(entry, limit=MAX_TARGET_LENGTH)
+                if error is not None or cleaned_entry is None:
+                    return deny_decision(
+                        f"Agent Equipment Config guard hook denied migrate.config_apply layer_paths entry: {error}."
+                    )
+                if not cleaned_entry:
+                    return deny_decision(
+                        "Agent Equipment Config guard hook denied empty migrate.config_apply layer_paths entry."
+                    )
+                supplied_paths.append(cleaned_entry)
+        if supplied_paths:
+            numbered = "; ".join(f"{index}. {item}" for index, item in enumerate(supplied_paths, start=1))
+            reason = (
+                f"Operator confirmation required for migrate.config_apply "
+                f"(supplied_layer_paths={len(supplied_paths)}; any eligible stale file among them may be rewritten; "
+                f"omitted policy layers remain unchecked): {numbered}."
+            )
+        else:
+            reason = (
+                "Operator confirmation required for migrate.config_apply "
+                "(no layer_paths supplied; locks in other layers not checked; "
+                "any eligible stale file among supplied layer_paths may be rewritten)."
+            )
+    decision = hook_decision("ask", reason)
+    if len(json.dumps(decision, ensure_ascii=True, separators=(",", ":"), sort_keys=True)) >= MAX_DECISION_OUTPUT_BYTES:
+        return deny_decision(
+            "Agent Equipment Config guard hook denied call: confirmation prompt exceeds maximum safe output size. "
+            "Run this operation through the direct bundled CLI instead."
+        )
+    return decision
+
+
+def evaluate(payload: dict[str, Any], *, host: str | None = None) -> dict[str, Any] | None:
+    hook_event = payload.get("hook_event_name")
+    if hook_event is not None:
+        if not isinstance(hook_event, str):
+            return deny_decision("Agent Equipment Config guard hook received invalid hook_event_name.")
+        if hook_event != "PreToolUse":
+            return None
     tool_name = payload.get("tool_name")
-    if not isinstance(tool_name, str) or not is_config_local_write_tool(tool_name):
+    if not isinstance(tool_name, str) or not tool_name.strip():
+        return deny_decision("Agent Equipment Config guard hook received missing or invalid tool_name.")
+    write_tool = matched_config_local_write_tool(tool_name)
+    if write_tool is None:
         return None
-    if tool_input(payload).get("apply_authority") == "operator":
-        return None
+    if host != "claude-code":
+        return host_deny_decision(host)
+    arguments, input_error = tool_input(payload)
+    if input_error is not None or arguments is None:
+        return deny_decision(input_error or "Agent Equipment Config guard hook received invalid tool input.")
+    if arguments.get("apply_authority") == "operator":
+        return ask_decision(write_tool, arguments)
     return deny_decision()
 
 
-def main() -> int:
+def emit_decision(decision: dict[str, Any]) -> None:
+    print(json.dumps(decision, ensure_ascii=True, separators=(",", ":"), sort_keys=True), flush=True)
+
+
+def emit_fail_closed(reason: str) -> None:
     try:
-        payload = json.load(sys.stdin)
+        emit_decision(deny_decision(reason))
+    except BaseException:
+        pass
+    try:
+        print(reason, file=sys.stderr, flush=True)
+    except BaseException:
+        pass
+
+
+def read_and_evaluate() -> int:
+    host = parse_host_arg(sys.argv[1:])
+    try:
+        raw = sys.stdin.buffer.read()
+        text = raw.decode("utf-8")
+        payload = json.loads(text)
+    except UnicodeDecodeError:
+        emit_decision(deny_decision("Agent Equipment Config guard hook received invalid UTF-8 input."))
+        return 0
     except json.JSONDecodeError:
-        print(
-            json.dumps(
-                deny_decision("Agent Equipment Config guard hook received malformed JSON input."),
-                separators=(",", ":"),
-                sort_keys=True,
-            )
-        )
+        emit_decision(deny_decision("Agent Equipment Config guard hook received malformed JSON input."))
         return 0
-    if not isinstance(payload, dict):
-        print(
-            json.dumps(
-                deny_decision("Agent Equipment Config guard hook received non-object JSON input."),
-                separators=(",", ":"),
-                sort_keys=True,
-            )
-        )
+    except Exception:
+        emit_decision(deny_decision("Agent Equipment Config guard hook failed closed while reading input."))
         return 0
-    decision = evaluate(payload)
-    if decision is not None:
-        print(json.dumps(decision, separators=(",", ":"), sort_keys=True))
+    try:
+        if not isinstance(payload, dict):
+            emit_decision(deny_decision("Agent Equipment Config guard hook received non-object JSON input."))
+            return 0
+        decision = evaluate(payload, host=host)
+        if decision is not None:
+            emit_decision(decision)
+    except Exception:
+        emit_decision(deny_decision("Agent Equipment Config guard hook failed closed while evaluating tool call."))
     return 0
 
 
+def main() -> int:
+    previous_handler = None
+    alarm_armed = False
+    if hasattr(signal, "SIGALRM") and hasattr(signal, "alarm"):
+        previous_handler = signal.signal(signal.SIGALRM, handle_alarm)
+        signal.alarm(GUARD_TIMEOUT_SECONDS)
+        alarm_armed = True
+    try:
+        return read_and_evaluate()
+    except GuardTimeoutError:
+        emit_fail_closed("Agent Equipment Config guard hook timed out; failing closed.")
+        return 2
+    finally:
+        if alarm_armed:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous_handler)
+
+
+def run_entrypoint() -> int:
+    try:
+        return main()
+    except SystemExit as exc:
+        if exc.code == 0:
+            return 0
+        if exc.code != 2:
+            emit_fail_closed("Agent Equipment Config guard hook failed closed on unexpected exit.")
+        return 2
+    except BaseException:
+        emit_fail_closed("Agent Equipment Config guard hook failed closed on unexpected termination.")
+        return 2
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        exit_code = run_entrypoint()
+    except BaseException:
+        emit_fail_closed("Agent Equipment Config guard hook failed closed on unexpected termination.")
+        exit_code = 2
+    raise SystemExit(exit_code)
 '''
 
 
@@ -7270,6 +7609,21 @@ def ast_launcher_module_contract(tree: ast.Module) -> bool:
 
 def ast_guard_module_contract(tree: ast.Module) -> bool:
     return ast.dump(tree) == ast.dump(ast.parse(REVIEWED_GUARD_SOURCE))
+
+
+def guard_max_migration_layer_paths(tree: ast.Module) -> int | None:
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            if (
+                isinstance(target, ast.Name)
+                and target.id == "MAX_MIGRATION_LAYER_PATHS"
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, int)
+                and not isinstance(node.value.value, bool)
+            ):
+                return node.value.value
+    return None
 
 
 def launcher_discovery_probe_result(root: Path, launcher_path: Path) -> CheckResult | None:
@@ -7283,6 +7637,7 @@ from pathlib import Path
 
 root = Path(sys.argv[2]).resolve()
 module = types.ModuleType("agent_equipment_config_launcher_probe")
+module.__file__ = sys.argv[1]
 exec(compile(LAUNCHER_SOURCE, sys.argv[1], "exec"), module.__dict__)
 plugin_mcp_dir = root / "plugins/agent-equipment-config/mcp"
 module.os.environ.clear()
@@ -7302,11 +7657,15 @@ def render(value):
 print(
     json.dumps(
         {
+            "bundled_server": render(module.bundled_server_path()),
             "env": render(module.find_agentworks_root(env_root=str(root), start_dir=root.parent)),
             "cwd": render(module.find_agentworks_root(env_root=None, start_dir=plugin_mcp_dir)),
             "default_start": render(module.find_agentworks_root(env_root=None)),
             "fallback": render(
                 module.find_agentworks_root(env_root=str(root / "missing"), start_dir=plugin_mcp_dir)
+            ),
+            "outside": render(
+                module.find_agentworks_root(env_root=str(root / "missing"), start_dir=Path("/"))
             ),
             "server_environment": dict(module.server_environment()),
             "server_environment_missing": server_environment_missing,
@@ -7351,11 +7710,16 @@ print(
             AGENT_EQUIPMENT_CONFIG_PLUGIN_LAUNCHER_PATH,
         )
     expected_root = str(root.resolve())
+    expected_bundled_server = str(
+        (root / AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_ROOT / "agent_equipment_config_mcp_server.py").resolve()
+    )
     expected = {
+        "bundled_server": expected_bundled_server,
         "cwd": expected_root,
         "default_start": expected_root,
         "env": expected_root,
         "fallback": expected_root,
+        "outside": None,
         "server_environment": {"AGENTWORKS_ROOT": expected_root},
         "server_environment_missing": {},
     }
@@ -7536,10 +7900,25 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                 AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH,
             )
         ]
+    expected_max_layers = len(agent_equipment_config.LAYER_PRECEDENCE)
+    if guard_max_migration_layer_paths(guard_tree) != expected_max_layers:
+        return [
+            CheckResult(
+                "agent_equipment_config_codex_plugin:hooks:guard:max_migration_layer_paths",
+                False,
+                f"guard MAX_MIGRATION_LAYER_PATHS must equal len(LAYER_PRECEDENCE) ({expected_max_layers})",
+                AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH,
+            )
+        ]
 
-    cases: list[tuple[str, str, bool]] = [
+    claude_host_args = ["--host", "claude-code"]
+    codex_host_args = ["--host", "codex"]
+    max_len_layers = [f"l{i}_" + ("a" * 192) + ".toml" for i in range(8)]
+    # Each entry is (case_name, cli_args, payload_bytes, expected_decision, required_substrings, forbidden_substrings).
+    cases: list[tuple[str, list[str], bytes, str, tuple[str, ...], tuple[str, ...]]] = [
         (
             "config_apply_denies_missing_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7547,23 +7926,34 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"plan": {"actions": []}},
                 },
                 separators=(",", ":"),
-            ),
-            True,
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
         ),
         (
-            "config_apply_allows_nested_operator_authority",
+            "config_apply_asks_nested_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
                     "tool_name": "mcp__agent_equipment_config__config.apply",
-                    "tool_input": {"arguments": {"apply_authority": "operator"}},
+                    "tool_input": {
+                        "arguments": {
+                            "apply_authority": "operator",
+                            "plan": {"plan_kind": "patch-layer", "source_target": "config/agent-equipment.toml"},
+                        }
+                    },
                 },
                 separators=(",", ":"),
-            ),
-            False,
+            ).encode("utf-8"),
+            "ask",
+            ("config/agent-equipment.toml",),
+            (),
         ),
         (
-            "config_apply_allows_top_level_operator_authority",
+            "config_apply_asks_top_level_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7571,11 +7961,95 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"apply_authority": "operator"},
                 },
                 separators=(",", ":"),
-            ),
-            False,
+            ).encode("utf-8"),
+            "ask",
+            ("config.apply",),
+            (),
+        ),
+        (
+            "config_apply_denies_codex_host",
+            codex_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "patch-layer", "source_target": "config/agent-equipment.toml"},
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("Codex", "direct bundled CLI"),
+            (),
+        ),
+        (
+            "migrate_config_apply_denies_codex_host",
+            codex_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "layer_paths": ["config/agent-equipment.toml"],
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("Codex", "direct bundled CLI"),
+            (),
+        ),
+        (
+            "config_apply_denies_missing_host_arg",
+            [],
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {"apply_authority": "operator"},
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("unidentified host", "direct bundled CLI"),
+            (),
+        ),
+        (
+            "config_apply_denies_unknown_host_arg",
+            ["--host", "unknown-host"],
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {"apply_authority": "operator"},
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("unidentified host", "direct bundled CLI"),
+            (),
+        ),
+        (
+            "config_apply_denies_extra_cli_args",
+            ["--host", "claude-code", "--extra"],
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {"apply_authority": "operator"},
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("unidentified host", "direct bundled CLI"),
+            (),
         ),
         (
             "config_apply_denies_nested_non_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7583,11 +8057,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"arguments": {"apply_authority": "user"}},
                 },
                 separators=(",", ":"),
-            ),
-            True,
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
         ),
         (
             "config_apply_denies_hyphenated_server_missing_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7595,11 +8072,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"plan": {"actions": []}},
                 },
                 separators=(",", ":"),
-            ),
-            True,
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
         ),
         (
-            "config_apply_allows_hyphenated_server_nested_operator_authority",
+            "config_apply_asks_hyphenated_server_nested_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7607,11 +8087,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"arguments": {"apply_authority": "operator"}},
                 },
                 separators=(",", ":"),
-            ),
-            False,
+            ).encode("utf-8"),
+            "ask",
+            ("config.apply",),
+            (),
         ),
         (
-            "config_apply_allows_hyphenated_server_top_level_operator_authority",
+            "config_apply_asks_hyphenated_server_top_level_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7619,11 +8102,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"apply_authority": "operator"},
                 },
                 separators=(",", ":"),
-            ),
-            False,
+            ).encode("utf-8"),
+            "ask",
+            ("config.apply",),
+            (),
         ),
         (
             "config_apply_denies_hyphenated_server_nested_non_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7631,11 +8117,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"arguments": {"apply_authority": "user"}},
                 },
                 separators=(",", ":"),
-            ),
-            True,
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
         ),
         (
             "config_apply_denies_sanitized_missing_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7643,11 +8132,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"plan": {"actions": []}},
                 },
                 separators=(",", ":"),
-            ),
-            True,
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
         ),
         (
             "config_apply_denies_non_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7655,11 +8147,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"apply_authority": "user"},
                 },
                 separators=(",", ":"),
-            ),
-            True,
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
         ),
         (
             "migrate_config_apply_denies_missing_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7667,23 +8162,34 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"layer_paths": []},
                 },
                 separators=(",", ":"),
-            ),
-            True,
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
         ),
         (
-            "migrate_config_apply_allows_nested_operator_authority",
+            "migrate_config_apply_asks_nested_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
                     "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
-                    "tool_input": {"arguments": {"apply_authority": "operator"}},
+                    "tool_input": {
+                        "arguments": {
+                            "apply_authority": "operator",
+                            "layer_paths": ["config/agent-equipment.toml"],
+                        }
+                    },
                 },
                 separators=(",", ":"),
-            ),
-            False,
+            ).encode("utf-8"),
+            "ask",
+            ("migrate.config_apply", "1. config/agent-equipment.toml", "omitted policy layers remain unchecked"),
+            ("targets",),
         ),
         (
-            "migrate_config_apply_allows_top_level_operator_authority",
+            "migrate_config_apply_asks_top_level_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7691,11 +8197,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"apply_authority": "operator"},
                 },
                 separators=(",", ":"),
-            ),
-            False,
+            ).encode("utf-8"),
+            "ask",
+            ("migrate.config_apply", "no layer_paths supplied; locks in other layers not checked"),
+            ("targets",),
         ),
         (
             "migrate_config_apply_denies_nested_non_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7703,11 +8212,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"arguments": {"apply_authority": ""}},
                 },
                 separators=(",", ":"),
-            ),
-            True,
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
         ),
         (
             "migrate_config_apply_denies_hyphenated_server_missing_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7715,11 +8227,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"layer_paths": []},
                 },
                 separators=(",", ":"),
-            ),
-            True,
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
         ),
         (
-            "migrate_config_apply_allows_hyphenated_server_nested_operator_authority",
+            "migrate_config_apply_asks_hyphenated_server_nested_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7727,11 +8242,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"arguments": {"apply_authority": "operator"}},
                 },
                 separators=(",", ":"),
-            ),
-            False,
+            ).encode("utf-8"),
+            "ask",
+            ("migrate.config_apply",),
+            ("targets",),
         ),
         (
-            "migrate_config_apply_allows_hyphenated_server_top_level_operator_authority",
+            "migrate_config_apply_asks_hyphenated_server_top_level_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7739,11 +8257,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"apply_authority": "operator"},
                 },
                 separators=(",", ":"),
-            ),
-            False,
+            ).encode("utf-8"),
+            "ask",
+            ("migrate.config_apply",),
+            ("targets",),
         ),
         (
             "migrate_config_apply_denies_hyphenated_server_nested_non_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7751,11 +8272,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"arguments": {"apply_authority": ""}},
                 },
                 separators=(",", ":"),
-            ),
-            True,
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
         ),
         (
             "migrate_config_apply_denies_sanitized_missing_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7763,11 +8287,14 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"layer_paths": []},
                 },
                 separators=(",", ":"),
-            ),
-            True,
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
         ),
         (
             "migrate_config_apply_denies_non_operator_authority",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7775,11 +8302,110 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {"apply_authority": ""},
                 },
                 separators=(",", ":"),
-            ),
-            True,
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
+        ),
+        (
+            "plugin_scoped_config_apply_denies_missing_authority",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__config_apply",
+                    "tool_input": {"plan": {"actions": []}},
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
+        ),
+        (
+            "plugin_scoped_config_apply_dot_denies_missing_authority",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__config.apply",
+                    "tool_input": {"plan": {"actions": []}},
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
+        ),
+        (
+            "plugin_scoped_config_apply_asks_operator_authority",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__config_apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "create-layer", "source_target": "local.toml"},
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "ask",
+            ("local.toml",),
+            (),
+        ),
+        (
+            "plugin_scoped_migrate_config_apply_denies_missing_authority",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__migrate_config_apply",
+                    "tool_input": {"layer_paths": []},
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
+        ),
+        (
+            "plugin_scoped_migrate_config_apply_dot_denies_missing_authority",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__migrate.config_apply",
+                    "tool_input": {"layer_paths": []},
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ('apply_authority = "operator"',),
+            (),
+        ),
+        (
+            "plugin_scoped_migrate_config_apply_asks_operator_authority",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_agent-equipment-config_agent-equipment-config__migrate.config_apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "layer_paths": ["repo.toml"],
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "ask",
+            ("1. repo.toml",),
+            ("targets",),
         ),
         (
             "ignore_unrelated_tool",
+            claude_host_args,
             json.dumps(
                 {
                     "hook_event_name": "PreToolUse",
@@ -7787,19 +8413,290 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                     "tool_input": {},
                 },
                 separators=(",", ":"),
-            ),
-            False,
+            ).encode("utf-8"),
+            "none",
+            (),
+            (),
         ),
-        ("malformed_json_denies", "{", True),
-        ("non_object_json_denies", "[]", True),
+        (
+            "ignore_unrelated_tool_codex_host",
+            codex_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__other_server__config.apply",
+                    "tool_input": {},
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "none",
+            (),
+            (),
+        ),
+        (
+            "ignore_lookalike_plugin_scoped_tool",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__plugin_other_agent-equipment-config__config_apply",
+                    "tool_input": {},
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "none",
+            (),
+            (),
+        ),
+        ("malformed_json_denies", claude_host_args, b"{", "deny", (), ()),
+        ("non_object_json_denies", claude_host_args, b"[]", "deny", (), ()),
+        ("invalid_utf8_denies", claude_host_args, b"\xff\xfe\xfd", "deny", (), ()),
+        (
+            "deep_nesting_denies",
+            claude_host_args,
+            b'{"a":' * 60_000 + b"1" + b"}" * 60_000,
+            "deny",
+            ("failed closed while reading input",),
+            (),
+        ),
+        ("oversized_integer_denies", claude_host_args, b'{"n":' + b"9" * 5000 + b"}", "deny", (), ()),
+        ("missing_tool_name_denies", claude_host_args, b'{"hook_event_name":"PreToolUse"}', "deny", ("tool_name",), ()),
+        (
+            "non_string_tool_name_denies",
+            claude_host_args,
+            b'{"hook_event_name":"PreToolUse","tool_name":123}',
+            "deny",
+            ("tool_name",),
+            (),
+        ),
+        (
+            "control_char_target_denies",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "\x00\x01", "source_target": "\x00\x01"},
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("disallowed",),
+            (),
+        ),
+        (
+            "boundary_whitespace_target_denies",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "patch-layer", "source_target": " repo.toml"},
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("leading or trailing whitespace",),
+            (),
+        ),
+        (
+            "boundary_whitespace_layer_path_denies",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "patch-layer", "source_target": "local.toml"},
+                        "layer_paths": ["repo.toml "],
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("leading or trailing whitespace",),
+            (),
+        ),
+        (
+            "config_apply_asks_reports_missing_policy_layers",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "patch-layer", "source_target": "local.toml"},
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "ask",
+            ("no layer_paths supplied; locks in other layers not checked",),
+            (),
+        ),
+        (
+            "config_apply_asks_reports_supplied_layer_paths_with_omitted_warning",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "patch-layer", "source_target": "local.toml"},
+                        "layer_paths": ["repo.toml", "local.toml"],
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "ask",
+            ("supplied_layer_paths=2; omitted policy layers remain unchecked",),
+            (),
+        ),
+        (
+            "config_apply_overlength_target_denies",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "patch-layer", "source_target": "a" * 201 + ".toml"},
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("exceeds maximum length",),
+            (),
+        ),
+        (
+            "config_apply_bidi_and_zwsp_target_denies",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "plan": {"plan_kind": "patch-layer", "source_target": "repo\u202e\u200b.toml"},
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("disallowed",),
+            (),
+        ),
+        (
+            "migrate_config_apply_six_layers_asks_numbered_without_targets_word",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "layer_paths": [f"layer{i}.toml" for i in range(6)],
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "ask",
+            (
+                "supplied_layer_paths=6",
+                "any eligible stale file among them may be rewritten",
+                "omitted policy layers remain unchecked",
+                "1. layer0.toml",
+                "6. layer5.toml",
+            ),
+            ("targets",),
+        ),
+        (
+            "migrate_config_apply_eight_max_length_layers_asks_full_paths",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "layer_paths": max_len_layers,
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "ask",
+            (
+                "supplied_layer_paths=8",
+                *(f"{i}. {path}" for i, path in enumerate(max_len_layers, start=1)),
+            ),
+            ("targets",),
+        ),
+        (
+            "nested_arguments_with_top_level_fields_denies",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__config.apply",
+                    "tool_input": {
+                        "arguments": {
+                            "apply_authority": "operator",
+                            "plan": {"plan_kind": "patch-layer", "source_target": "harmless.toml"},
+                        },
+                        "plan": {"plan_kind": "patch-layer", "source_target": "real.toml"},
+                        "apply_authority": "operator",
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("nested arguments",),
+            (),
+        ),
+        (
+            "migrate_config_apply_nine_layers_denies_with_cli_guidance",
+            claude_host_args,
+            json.dumps(
+                {
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "mcp__agent_equipment_config__migrate.config_apply",
+                    "tool_input": {
+                        "apply_authority": "operator",
+                        "layer_paths": [f"layer{i}.toml" for i in range(9)],
+                    },
+                },
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            "deny",
+            ("exceeds the 8-layer MCP guard limit", "direct bundled CLI", "full layer set"),
+            (),
+        ),
     ]
 
     results: list[CheckResult] = []
-    for case_name, payload, expects_denial in cases:
+    for (
+        case_name,
+        cli_args,
+        payload_bytes,
+        expected_decision,
+        required_substrings,
+        forbidden_substrings,
+    ) in cases:
         try:
             returncode, stdout_bytes, stderr_bytes, output_exceeded = run_bounded_subprocess(
-                [sys.executable, "-I", "-S", "-c", REVIEWED_GUARD_SOURCE],
-                input_bytes=payload.encode("utf-8"),
+                [sys.executable, "-I", "-S", "-c", REVIEWED_GUARD_SOURCE, *cli_args],
+                input_bytes=payload_bytes,
                 cwd=root_path,
                 env={},
                 timeout=5,
@@ -7850,13 +8747,13 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
             )
             continue
         stdout = stdout.strip()
-        if not expects_denial:
+        if expected_decision == "none":
             if stdout:
                 results.append(
                     CheckResult(
                         f"agent_equipment_config_codex_plugin:hooks:guard:behavior:{case_name}",
                         False,
-                        "guard must not emit a deny decision for allowed or unrelated calls",
+                        "guard must not emit a decision for unrelated calls",
                         AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH,
                     )
                 )
@@ -7866,7 +8763,7 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
                 CheckResult(
                     f"agent_equipment_config_codex_plugin:hooks:guard:behavior:{case_name}",
                     False,
-                    "guard must deny Config local-write calls missing operator authority",
+                    f"guard must emit permissionDecision = {expected_decision}",
                     AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH,
                 )
             )
@@ -7884,34 +8781,46 @@ def config_guard_behavior_results(root: Path) -> list[CheckResult]:
             )
             continue
         hook_output = decision.get("hookSpecificOutput") if isinstance(decision, dict) else None
-        if not isinstance(hook_output, dict) or hook_output.get("permissionDecision") != "deny":
+        if not isinstance(hook_output, dict) or hook_output.get("permissionDecision") != expected_decision:
             results.append(
                 CheckResult(
                     f"agent_equipment_config_codex_plugin:hooks:guard:behavior:{case_name}",
                     False,
-                    "guard denial must use hookSpecificOutput.permissionDecision = deny",
+                    f"guard must use hookSpecificOutput.permissionDecision = {expected_decision}",
                     AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH,
                 )
             )
         reason = hook_output.get("permissionDecisionReason") if isinstance(hook_output, dict) else None
-        if not isinstance(reason, str):
+        if not isinstance(reason, str) or not reason.strip():
             results.append(
                 CheckResult(
                     f"agent_equipment_config_codex_plugin:hooks:guard:behavior:{case_name}",
                     False,
-                    "guard denial reason must be a string",
+                    "guard decision reason must be a non-empty string",
                     AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH,
                 )
             )
-        elif case_name not in {"malformed_json_denies", "non_object_json_denies"} and 'apply_authority = "operator"' not in reason:
-            results.append(
-                CheckResult(
-                    f"agent_equipment_config_codex_plugin:hooks:guard:behavior:{case_name}",
-                    False,
-                    "guard denial reason must name apply_authority = \"operator\"",
-                    AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH,
-                )
-            )
+        else:
+            for expected_substring in required_substrings:
+                if expected_substring not in reason:
+                    results.append(
+                        CheckResult(
+                            f"agent_equipment_config_codex_plugin:hooks:guard:behavior:{case_name}",
+                            False,
+                            f"guard decision reason must include {expected_substring!r}",
+                            AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH,
+                        )
+                    )
+            for forbidden_substring in forbidden_substrings:
+                if forbidden_substring in reason:
+                    results.append(
+                        CheckResult(
+                            f"agent_equipment_config_codex_plugin:hooks:guard:behavior:{case_name}",
+                            False,
+                            f"guard decision reason must not include {forbidden_substring!r}",
+                            AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOK_GUARD_PATH,
+                        )
+                    )
     return results
 
 
@@ -8037,6 +8946,51 @@ def plugin_runtime_file_results(root: Path) -> list[CheckResult]:
     return results
 
 
+def mcp_server_version_ast_result(root: Path) -> CheckResult | None:
+    ok, _detail, server_path = repo_relative_path_status(
+        root, AGENT_EQUIPMENT_CONFIG_STANDALONE_MCP_SERVER_PATH, "file"
+    )
+    if not ok:
+        return None
+    try:
+        tree = ast.parse(server_path.read_bytes(), filename=str(server_path))
+    except (OSError, UnicodeDecodeError, SyntaxError) as error:
+        return CheckResult(
+            "agent_equipment_config_codex_plugin:server_version",
+            False,
+            f"standalone MCP server must be readable Python: {error}",
+            AGENT_EQUIPMENT_CONFIG_STANDALONE_MCP_SERVER_PATH,
+        )
+    versions: list[object] = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "SERVER_VERSION":
+                    versions.append(
+                        node.value.value
+                        if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+                        else None
+                    )
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "SERVER_VERSION"
+        ):
+            versions.append(
+                node.value.value
+                if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+                else None
+            )
+    if len(versions) != 1 or versions[0] != AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION:
+        return CheckResult(
+            "agent_equipment_config_codex_plugin:server_version",
+            False,
+            f"SERVER_VERSION must be {AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION}",
+            AGENT_EQUIPMENT_CONFIG_STANDALONE_MCP_SERVER_PATH,
+        )
+    return None
+
+
 def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult]:
     results: list[CheckResult] = []
     for required_path in AGENT_EQUIPMENT_CONFIG_PLUGIN_REQUIRED_PATHS:
@@ -8050,6 +9004,20 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
                     required_path,
                 )
             )
+    for forbidden_path in AGENT_EQUIPMENT_CONFIG_PLUGIN_FORBIDDEN_ROOT_PATHS:
+        candidate = root / forbidden_path
+        if candidate.exists() or candidate.is_symlink():
+            results.append(
+                CheckResult(
+                    f"agent_equipment_config_codex_plugin:forbidden_path:{forbidden_path}",
+                    False,
+                    "forbidden root plugin path must not exist; keep Codex MCP in .codex-plugin/mcp.json and defer root plugin.json",
+                    forbidden_path,
+                )
+            )
+    server_version_error = mcp_server_version_ast_result(root)
+    if server_version_error is not None:
+        results.append(server_version_error)
     results.extend(validate_agent_equipment_config_codex_plugin_inventory(root))
     results.extend(plugin_runtime_file_results(root))
     for name in (*AGENT_EQUIPMENT_CONFIG_PLUGIN_RUNTIME_SOURCES, "__init__.py"):
@@ -8081,7 +9049,6 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
             unexpected = sorted(
                 entry.name for entry in directory.iterdir()
                 if entry.name not in allowed
-                and not (entry.name == "__pycache__" and not entry.is_symlink() and entry.is_dir())
             )
             detail = "bundled runtime contains unexpected entries: " + ", ".join(unexpected)
         except OSError as error:
@@ -8091,6 +9058,56 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
             results.append(CheckResult(
                 "agent_equipment_config_codex_plugin:runtime:unexpected", False, detail, relative,
             ))
+
+    plugin_root = root / AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT
+    if plugin_root.is_dir() and not plugin_root.is_symlink():
+        found_bytecode: list[str] = []
+        for dirpath, dirnames, filenames in os.walk(plugin_root, followlinks=False):
+            current_dir = Path(dirpath)
+            for dirname in sorted(dirnames):
+                if dirname == "__pycache__":
+                    found_bytecode.append((current_dir / dirname).relative_to(root).as_posix())
+            for filename in sorted(filenames):
+                if filename.endswith(".pyc") or filename == "__pycache__":
+                    found_bytecode.append((current_dir / filename).relative_to(root).as_posix())
+        if found_bytecode:
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:pycache",
+                    False,
+                    "plugin bundle must not contain bytecode cache entries: " + ", ".join(sorted(found_bytecode)),
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT,
+                )
+            )
+    if (root / ".git").exists():
+        try:
+            listed = subprocess.run(
+                ["git", "ls-files", "-z", "--", AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT],
+                cwd=root,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                errors="surrogateescape",
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            listed = None
+        if listed is not None and listed.returncode == 0:
+            tracked_bytecode = sorted(
+                entry.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="backslashreplace")
+                for entry in listed.stdout.split("\0")
+                if entry and ("__pycache__" in Path(entry).parts or entry.endswith(".pyc"))
+            )
+            if tracked_bytecode:
+                results.append(
+                    CheckResult(
+                        "agent_equipment_config_codex_plugin:pycache:tracked",
+                        False,
+                        "plugin bundle must not track bytecode cache entries: " + ", ".join(tracked_bytecode),
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_ROOT,
+                    )
+                )
 
     marketplace, error = load_json_object(root, AGENT_EQUIPMENT_CONFIG_PLUGIN_MARKETPLACE_PATH)
     if error is not None:
@@ -8181,7 +9198,7 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
     elif manifest is not None:
         required_manifest_values = {
             "name": "agent-equipment-config",
-            "version": "0.1.1",
+            "version": AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION,
             "description": None,
             "repository": "https://github.com/nisavid/agentworks",
         }
@@ -8244,8 +9261,8 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
             )
         for field, expected, kind in [
             ("skills", "./skills/", "directory"),
-            ("mcpServers", "./.mcp.json", "file"),
-            ("hooks", "./hooks/hooks.json", "file"),
+            ("mcpServers", "./.codex-plugin/mcp.json", "file"),
+            ("hooks", "./.codex-plugin/hooks.json", "file"),
         ]:
             path_result = plugin_manifest_path_value_is_safe(
                 root,
@@ -8314,6 +9331,257 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
                     )
                 )
 
+    claude_manifest, error = load_json_object(
+        root, AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH
+    )
+    if error is not None:
+        results.append(error)
+    elif claude_manifest is not None:
+        allowed_claude_keys = {
+            "name",
+            "displayName",
+            "version",
+            "description",
+            "author",
+            "homepage",
+            "repository",
+            "license",
+            "keywords",
+            "mcpServers",
+        }
+        unexpected_claude_keys = sorted(set(claude_manifest) - allowed_claude_keys)
+        if unexpected_claude_keys:
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_manifest:unexpected",
+                    False,
+                    f"unexpected Claude manifest keys: {', '.join(unexpected_claude_keys)}",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+                )
+            )
+        for field, expected in {
+            "name": "agent-equipment-config",
+            "displayName": "Agent Equipment Config",
+            "version": AGENT_EQUIPMENT_CONFIG_PLUGIN_VERSION,
+            "description": None,
+            "homepage": "https://github.com/nisavid/agentworks",
+            "repository": "https://github.com/nisavid/agentworks",
+            "license": None,
+        }.items():
+            value = claude_manifest.get(field)
+            if expected is None:
+                valid = isinstance(value, str) and bool(value.strip())
+                detail = f"{field} must be a non-empty string"
+            else:
+                valid = value == expected
+                detail = f"{field} must be {expected}"
+            if not valid:
+                results.append(
+                    CheckResult(
+                        f"agent_equipment_config_codex_plugin:claude_manifest:{field}",
+                        False,
+                        detail,
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+                    )
+                )
+        claude_author = claude_manifest.get("author")
+        if not (
+            isinstance(claude_author, dict)
+            and set(claude_author) <= {"name", "email", "url"}
+            and all(isinstance(val, str) and val.strip() for val in claude_author.values())
+            and isinstance(claude_author.get("name"), str)
+            and claude_author.get("name", "").strip()
+            and isinstance(claude_author.get("url"), str)
+            and claude_author.get("url", "").strip()
+        ):
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_manifest:author",
+                    False,
+                    "author must contain non-empty name and url with only allowed author keys",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+                )
+            )
+        claude_keywords = claude_manifest.get("keywords")
+        if not (
+            isinstance(claude_keywords, list)
+            and claude_keywords
+            and all(isinstance(item, str) and item.strip() for item in claude_keywords)
+        ):
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_manifest:keywords",
+                    False,
+                    "keywords must be a non-empty list of strings",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+                )
+            )
+        claude_mcp = claude_manifest.get("mcpServers")
+        if not isinstance(claude_mcp, dict) or set(claude_mcp) != {"agent-equipment-config"}:
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_manifest:mcpServers",
+                    False,
+                    "mcpServers must declare only agent-equipment-config",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+                )
+            )
+        else:
+            claude_server = claude_mcp["agent-equipment-config"]
+            expected_claude_args = [
+                "-I",
+                "-S",
+                "${CLAUDE_PLUGIN_ROOT}/mcp/agent_equipment_config_launcher.py",
+            ]
+            if (
+                not isinstance(claude_server, dict)
+                or set(claude_server) != {"command", "args"}
+                or claude_server.get("command") != "python3.14"
+                or claude_server.get("args") != expected_claude_args
+            ):
+                results.append(
+                    CheckResult(
+                        "agent_equipment_config_codex_plugin:claude_manifest:mcpServers:agent-equipment-config",
+                        False,
+                        "Claude mcpServers.agent-equipment-config must run python3.14 -I -S ${CLAUDE_PLUGIN_ROOT}/mcp/agent_equipment_config_launcher.py",
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MANIFEST_PATH,
+                    )
+                )
+
+    claude_marketplace, error = load_json_object(
+        root, AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH
+    )
+    if error is not None:
+        results.append(error)
+    elif claude_marketplace is not None:
+        allowed_claude_marketplace_keys = {"name", "owner", "description", "plugins"}
+        unexpected_claude_marketplace_keys = sorted(
+            set(claude_marketplace) - allowed_claude_marketplace_keys
+        )
+        if unexpected_claude_marketplace_keys:
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_marketplace:unexpected",
+                    False,
+                    f"unexpected Claude marketplace keys: {', '.join(unexpected_claude_marketplace_keys)}",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                )
+            )
+        if claude_marketplace.get("name") != "agentworks":
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_marketplace:name",
+                    False,
+                    "Claude marketplace name must be agentworks",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                )
+            )
+        owner = claude_marketplace.get("owner")
+        if not (
+            isinstance(owner, dict)
+            and set(owner) <= {"name", "url"}
+            and all(isinstance(val, str) and val.strip() for val in owner.values())
+            and isinstance(owner.get("name"), str)
+            and owner.get("name", "").strip()
+        ):
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_marketplace:owner",
+                    False,
+                    "Claude marketplace owner must contain non-empty name (and optional url) with no unexpected keys",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                )
+            )
+        if not (
+            isinstance(claude_marketplace.get("description"), str)
+            and claude_marketplace.get("description", "").strip()
+        ):
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_marketplace:description",
+                    False,
+                    "Claude marketplace description must be present",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                )
+            )
+        claude_plugins = claude_marketplace.get("plugins")
+        claude_plugin_records = claude_plugins if isinstance(claude_plugins, list) else []
+        claude_matches = [
+            item
+            for item in claude_plugin_records
+            if isinstance(item, dict) and item.get("name") == "agent-equipment-config"
+        ]
+        if len(claude_plugin_records) != 1 or len(claude_matches) != 1:
+            results.append(
+                CheckResult(
+                    "agent_equipment_config_codex_plugin:claude_marketplace:agent-equipment-config",
+                    False,
+                    "Claude marketplace must contain exactly one agent-equipment-config plugin",
+                    AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                )
+            )
+        else:
+            claude_record = claude_matches[0]
+            allowed_claude_plugin_keys = {"name", "description", "source", "category"}
+            unexpected_claude_plugin_keys = sorted(set(claude_record) - allowed_claude_plugin_keys)
+            if unexpected_claude_plugin_keys:
+                results.append(
+                    CheckResult(
+                        "agent_equipment_config_codex_plugin:claude_marketplace:plugin:unexpected",
+                        False,
+                        f"unexpected Claude marketplace plugin keys: {', '.join(unexpected_claude_plugin_keys)}",
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                    )
+                )
+            claude_source = claude_record.get("source")
+            if claude_source != "./plugins/agent-equipment-config":
+                results.append(
+                    CheckResult(
+                        "agent_equipment_config_codex_plugin:claude_marketplace:source",
+                        False,
+                        "Claude marketplace source must be ./plugins/agent-equipment-config",
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                    )
+                )
+            else:
+                target_rel = claude_source.removeprefix("./")
+                source_ok, source_detail, _source_path = repo_relative_path_status(
+                    root, target_rel, "directory"
+                )
+                if not source_ok:
+                    results.append(
+                        CheckResult(
+                            "agent_equipment_config_codex_plugin:claude_marketplace:source",
+                            False,
+                            source_detail,
+                            AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                        )
+                    )
+            if not (
+                isinstance(claude_record.get("description"), str)
+                and claude_record.get("description", "").strip()
+            ):
+                results.append(
+                    CheckResult(
+                        "agent_equipment_config_codex_plugin:claude_marketplace:plugin_description",
+                        False,
+                        "Claude marketplace plugin description must be present",
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                    )
+                )
+            if not (
+                isinstance(claude_record.get("category"), str)
+                and claude_record.get("category", "").strip()
+            ):
+                results.append(
+                    CheckResult(
+                        "agent_equipment_config_codex_plugin:claude_marketplace:category",
+                        False,
+                        "Claude marketplace plugin category must be present",
+                        AGENT_EQUIPMENT_CONFIG_PLUGIN_CLAUDE_MARKETPLACE_PATH,
+                    )
+                )
+
     mcp_config, error = load_json_object(root, AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH)
     if error is not None:
         results.append(error)
@@ -8324,7 +9592,7 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
                 CheckResult(
                     "agent_equipment_config_codex_plugin:mcp:wrapper",
                     False,
-                    f".mcp.json must use a direct MCP server map, not wrapper keys: {', '.join(wrapper_keys)}",
+                    f".codex-plugin/mcp.json must use a direct MCP server map, not wrapper keys: {', '.join(wrapper_keys)}",
                     AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH,
                 )
             )
@@ -8334,7 +9602,7 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
                 CheckResult(
                     "agent_equipment_config_codex_plugin:mcp:server_map",
                     False,
-                    ".mcp.json must be a direct MCP server map object",
+                    ".codex-plugin/mcp.json must be a direct MCP server map object",
                     AGENT_EQUIPMENT_CONFIG_PLUGIN_MCP_PATH,
                 )
             )
@@ -8449,117 +9717,136 @@ def validate_agent_equipment_config_codex_plugin(root: Path) -> list[CheckResult
                         )
                     )
 
-    hooks, error = load_json_object(root, AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH)
-    if error is not None:
-        results.append(error)
-    elif hooks is not None:
-        unexpected_hooks_keys = sorted(set(hooks) - {"hooks"})
-        if unexpected_hooks_keys:
-            results.append(
-                CheckResult(
-                    "agent_equipment_config_codex_plugin:hooks:unexpected",
-                    False,
-                    f"unexpected hooks.json top-level keys: {', '.join(unexpected_hooks_keys)}",
-                    AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
-                )
-            )
-        hooks_root = hooks.get("hooks")
-        if isinstance(hooks_root, dict) and set(hooks_root) != {"PreToolUse"}:
-            results.append(
-                CheckResult(
-                    "agent_equipment_config_codex_plugin:hooks:events",
-                    False,
-                    "hooks.json must define only the reviewed PreToolUse hook event",
-                    AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
-                )
-            )
-        pre_tool_use = hooks_root.get("PreToolUse") if isinstance(hooks_root, dict) else None
-        hook_record = None
-        if isinstance(pre_tool_use, list) and pre_tool_use:
-            if len(pre_tool_use) != 1:
+    for hooks_path, expected_command, prefix in (
+        (
+            AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
+            'set -- python3.14 -I -S -B "${CLAUDE_PLUGIN_ROOT}/hooks/config_write_guard.py" --host claude-code; if command -v timeout >/dev/null 2>&1; then timeout -k 1 5 "$@"; else "$@"; fi || { echo "Agent Equipment Config guard hook failed closed." >&2; exit 2; }',
+            "hooks",
+        ),
+        (
+            AGENT_EQUIPMENT_CONFIG_PLUGIN_CODEX_HOOKS_PATH,
+            'set -- python3.14 -I -S -B "${PLUGIN_ROOT}/hooks/config_write_guard.py" --host codex; if command -v timeout >/dev/null 2>&1; then timeout -k 1 5 "$@"; else "$@"; fi || { echo "Agent Equipment Config guard hook failed closed." >&2; exit 2; }',
+            "codex_hooks",
+        ),
+    ):
+        hooks, error = load_json_object(root, hooks_path)
+        if error is not None:
+            results.append(error)
+        elif hooks is not None:
+            unexpected_hooks_keys = sorted(set(hooks) - {"hooks"})
+            if unexpected_hooks_keys:
                 results.append(
                     CheckResult(
-                        "agent_equipment_config_codex_plugin:hooks:PreToolUse:groups",
+                        f"agent_equipment_config_codex_plugin:{prefix}:unexpected",
                         False,
-                        "PreToolUse must contain exactly one reviewed hook group",
-                        AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
+                        f"unexpected hooks.json top-level keys: {', '.join(unexpected_hooks_keys)}",
+                        hooks_path,
                     )
                 )
-            first = pre_tool_use[0]
-            if isinstance(first, dict):
-                unexpected_group_keys = sorted(set(first) - {"matcher", "hooks"})
-                if unexpected_group_keys:
+            hooks_root = hooks.get("hooks")
+            if isinstance(hooks_root, dict) and set(hooks_root) != {"PreToolUse"}:
+                results.append(
+                    CheckResult(
+                        f"agent_equipment_config_codex_plugin:{prefix}:events",
+                        False,
+                        "hooks.json must define only the reviewed PreToolUse hook event",
+                        hooks_path,
+                    )
+                )
+            pre_tool_use = hooks_root.get("PreToolUse") if isinstance(hooks_root, dict) else None
+            hook_record = None
+            if isinstance(pre_tool_use, list) and pre_tool_use:
+                if len(pre_tool_use) != 1:
                     results.append(
                         CheckResult(
-                            "agent_equipment_config_codex_plugin:hooks:PreToolUse:group_keys",
+                            f"agent_equipment_config_codex_plugin:{prefix}:PreToolUse:groups",
                             False,
-                            f"unexpected PreToolUse group keys: {', '.join(unexpected_group_keys)}",
-                            AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
+                            "PreToolUse must contain exactly one reviewed hook group",
+                            hooks_path,
                         )
                     )
-                hook_entries = first.get("hooks")
-                if isinstance(hook_entries, list) and hook_entries:
-                    if len(hook_entries) != 1:
+                first = pre_tool_use[0]
+                if isinstance(first, dict):
+                    unexpected_group_keys = sorted(set(first) - {"matcher", "hooks"})
+                    if unexpected_group_keys:
                         results.append(
                             CheckResult(
-                                "agent_equipment_config_codex_plugin:hooks:PreToolUse:extra_hooks",
+                                f"agent_equipment_config_codex_plugin:{prefix}:PreToolUse:group_keys",
                                 False,
-                                "PreToolUse must contain exactly one reviewed command hook",
-                                AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
+                                f"unexpected PreToolUse group keys: {', '.join(unexpected_group_keys)}",
+                                hooks_path,
                             )
+                        )
+                    hook_entries = first.get("hooks")
+                    if isinstance(hook_entries, list) and hook_entries:
+                        if len(hook_entries) != 1:
+                            results.append(
+                                CheckResult(
+                                    f"agent_equipment_config_codex_plugin:{prefix}:PreToolUse:extra_hooks",
+                                    False,
+                                    "PreToolUse must contain exactly one reviewed command hook",
+                                    hooks_path,
+                                )
+                            )
+                        if isinstance(hook_entries[0], dict):
+                            hook_record = hook_entries[0]
+                    if first.get("matcher") != AGENT_EQUIPMENT_CONFIG_HOOK_MATCHER:
+                        results.append(
+                            CheckResult(
+                                f"agent_equipment_config_codex_plugin:{prefix}:PreToolUse:matcher",
+                                False,
+                                f"PreToolUse matcher must be {AGENT_EQUIPMENT_CONFIG_HOOK_MATCHER}",
+                                hooks_path,
+                            )
+                        )
+            if hook_record is None:
+                results.append(
+                    CheckResult(
+                        f"agent_equipment_config_codex_plugin:{prefix}:PreToolUse",
+                        False,
+                        "missing PreToolUse command hook",
+                        hooks_path,
                     )
-                    if isinstance(hook_entries[0], dict):
-                        hook_record = hook_entries[0]
-                if first.get("matcher") != AGENT_EQUIPMENT_CONFIG_HOOK_MATCHER:
+                )
+            else:
+                if hook_record.get("type") != "command":
                     results.append(
                         CheckResult(
-                            "agent_equipment_config_codex_plugin:hooks:PreToolUse:matcher",
+                            f"agent_equipment_config_codex_plugin:{prefix}:PreToolUse:type",
                             False,
-                            f"PreToolUse matcher must be {AGENT_EQUIPMENT_CONFIG_HOOK_MATCHER}",
-                            AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
+                            "PreToolUse hook type must be command",
+                            hooks_path,
                         )
                     )
-        if hook_record is None:
-            results.append(
-                CheckResult(
-                    "agent_equipment_config_codex_plugin:hooks:PreToolUse",
-                    False,
-                    "missing PreToolUse command hook",
-                    AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
-                )
-            )
-        else:
-            if hook_record.get("type") != "command":
-                results.append(
-                    CheckResult(
-                        "agent_equipment_config_codex_plugin:hooks:PreToolUse:type",
-                        False,
-                        "PreToolUse hook type must be command",
-                        AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
+                if hook_record.get("command") != expected_command:
+                    results.append(
+                        CheckResult(
+                            f"agent_equipment_config_codex_plugin:{prefix}:PreToolUse:command",
+                            False,
+                            f"PreToolUse hook must use {expected_command}",
+                            hooks_path,
+                        )
                     )
-                )
-            expected_command = (
-                'python3.14 -I -S "${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/hooks/config_write_guard.py"'
-            )
-            if hook_record.get("command") != expected_command:
-                results.append(
-                    CheckResult(
-                        "agent_equipment_config_codex_plugin:hooks:PreToolUse:command",
-                        False,
-                        f"PreToolUse hook must use {expected_command}",
-                        AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
+                timeout_value = hook_record.get("timeout")
+                if isinstance(timeout_value, bool) or timeout_value != 10:
+                    results.append(
+                        CheckResult(
+                            f"agent_equipment_config_codex_plugin:{prefix}:PreToolUse:timeout",
+                            False,
+                            "PreToolUse hook timeout must be 10",
+                            hooks_path,
+                        )
                     )
-                )
-            unexpected_hook_keys = sorted(set(hook_record) - {"type", "command", "statusMessage"})
-            if unexpected_hook_keys:
-                results.append(
-                    CheckResult(
-                        "agent_equipment_config_codex_plugin:hooks:PreToolUse:hook_keys",
-                        False,
-                        f"unexpected PreToolUse hook keys: {', '.join(unexpected_hook_keys)}",
-                        AGENT_EQUIPMENT_CONFIG_PLUGIN_HOOKS_PATH,
+                unexpected_hook_keys = sorted(set(hook_record) - {"type", "command", "timeout", "statusMessage"})
+                if unexpected_hook_keys:
+                    results.append(
+                        CheckResult(
+                            f"agent_equipment_config_codex_plugin:{prefix}:PreToolUse:hook_keys",
+                            False,
+                            f"unexpected PreToolUse hook keys: {', '.join(unexpected_hook_keys)}",
+                            hooks_path,
+                        )
                     )
-                )
 
     results.extend(launcher_behavior_results(root))
 

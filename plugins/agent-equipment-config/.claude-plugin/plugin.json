@@ -1,0 +1,29 @@
+{
+  "name": "agent-equipment-config",
+  "displayName": "Agent Equipment Config",
+  "version": "0.2.0",
+  "description": "Use Agent Equipment Config from Claude Code with routing guidance, a self-contained stdio MCP runtime, and a local-write guard hook.",
+  "author": {
+    "name": "Agentworks",
+    "url": "https://github.com/nisavid/agentworks"
+  },
+  "homepage": "https://github.com/nisavid/agentworks",
+  "repository": "https://github.com/nisavid/agentworks",
+  "license": "MIT",
+  "keywords": [
+    "agent-equipment",
+    "config",
+    "claude-code",
+    "mcp"
+  ],
+  "mcpServers": {
+    "agent-equipment-config": {
+      "command": "python3.14",
+      "args": [
+        "-I",
+        "-S",
+        "${CLAUDE_PLUGIN_ROOT}/mcp/agent_equipment_config_launcher.py"
+      ]
+    }
+  }
+}

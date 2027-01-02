@@ -61,9 +61,9 @@ foundation and its north star.
 
 The **Agent Equipment Forge** is the workshop and quality system that prepares
 equipment before it reaches the Works. The
-[stocked-equipment inventory](docs/equipment/inventory.md) now records the
-Agent Equipment Config runtime slice as current stock with delivery compliance
-pending.
+[stocked-equipment inventory](docs/equipment/inventory.md) records the
+Agent Equipment Config runtime slice (`0.2.0`) as current stock with delivery
+compliance passed.
 
 The Forge helps agents turn a useful idea into something that can be trusted. It
 asks what the equipment is for, which harness it will run in, where each part
@@ -87,10 +87,12 @@ made, commission new equipment, or evaluate whether a future item was made with
 enough discipline to trust.
 
 [Agent Equipment Config](docs/equipment/shop-cards/agent-equipment-config.md)
-is stocked as a local runtime slice with fluent CLI operations, MCP parity
-tools, a Codex plugin, and a routing skill for resolving, validating, diffing,
-onboarding, and migrating shared Config. It gives Smiths and Wielders a
-concrete way to load authored TOML layers, register schema fragments, explain
+is stocked (`0.2.0`) as a local runtime slice with fluent CLI operations, MCP
+parity tools, cross-harness Codex and Claude Code plugin packaging (plus
+documented Antigravity and Pi projections and CLI fallback), declarative
+external schema fragments, and a routing skill for resolving, validating,
+diffing, onboarding, and migrating shared Config. It gives Smiths and Wielders
+a concrete way to load authored TOML layers, register schema fragments, explain
 policy decisions, and keep secret references unresolved. The
 [Config integration guide](docs/equipment/agent-equipment-config-integration.md)
 shows how Smiths, Wielders, and Outfitters connect those surfaces to equipment
@@ -99,13 +101,14 @@ and harness workflows.
 The [Markdown inventory view](docs/equipment/inventory.md) shows current Works
 stock and routes shop cards. The canonical stock authority is
 [`inventory/equipment.toml`](inventory/equipment.toml), which marks Config
-delivery compliance pending until Codex gear-up validation passes.
+delivery compliance passed with repo-local validation evidence and explicit
+deferrals recorded in the linked ITP and closeout records.
 
 > [!IMPORTANT]
 > The examples and blueprints are not published agent equipment. They are
 > construction material for future equipment work. Config is stocked as a
-> runtime slice, Codex plugin, and routing skill, not as a secret resolver or
-> completed gear-up validation path.
+> runtime slice, cross-harness plugin bundle, and routing skill, not as a
+> secret resolver or external dependency manager.
 
 ## Why this matters
 
@@ -148,11 +151,12 @@ The current roadmap includes these equipment lines:
 
 - [Agent Equipment Config](specs/agent-equipment-config/), for shared,
   layerable, enforceable configuration across equipment. Its
-  [published runtime slice](docs/equipment/agent-equipment-config.md), Codex
-  plugin, and routing skill are available now, the
-  [integration guide](docs/equipment/agent-equipment-config-integration.md)
+  [published runtime slice](docs/equipment/agent-equipment-config.md),
+  cross-harness plugin bundle (`0.2.0`), and routing skill are available now,
+  the [integration guide](docs/equipment/agent-equipment-config-integration.md)
   covers current integration paths, and follow-up cards carry enforcement,
-  secret-reference provider, and broader authoring boundaries.
+  secret-reference provider, external dependency authority, and broader
+  authoring boundaries.
 - [Issue Tracker Ops](specs/issue-tracker-ops/), for direct
   GitHub Issues baseline operations and future issue lifecycle equipment.
   Issue Ops is the accepted shorthand.

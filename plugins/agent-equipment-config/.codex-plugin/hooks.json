@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__(plugin[-_]agent[-_]equipment[-_]config[-_])?agent[-_]equipment[-_]config__(config[._]apply|migrate[._]config[._]apply)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "set -- python3.14 -I -S -B \"${PLUGIN_ROOT}/hooks/config_write_guard.py\" --host codex; if command -v timeout >/dev/null 2>&1; then timeout -k 1 5 \"$@\"; else \"$@\"; fi || { echo \"Agent Equipment Config guard hook failed closed.\" >&2; exit 2; }",
+            "timeout": 10,
+            "statusMessage": "Checking Agent Equipment Config local-write authority"
+          }
+        ]
+      }
+    ]
+  }
+}

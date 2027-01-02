@@ -1,37 +1,38 @@
-# Agent Equipment Config Codex Plugin Security Closeout
+# Agent Equipment Config Plugin Security Closeout
 
-Scope: repo marketplace entry, Codex plugin manifest, bundled MCP config,
-plugin-local launcher, `PreToolUse` guard hook, routing skill, and validator
-coverage for the Agent Equipment Config Codex plugin.
+Scope: repo marketplace entries, Codex and Claude Code plugin manifests,
+bundled MCP configs, plugin-local launcher, `PreToolUse` guard hook, routing
+skill, and validator coverage for the Agent Equipment Config plugin.
 
-## Boundary
+## Historical Pre-#223 Baseline Boundary
 
-The plugin exposes the existing standalone Config MCP server to Codex. It does
-not add a network endpoint, secret resolver, provider mutation path, or Config
-runtime implementation. The plugin runs from the Codex plugin cache and binds
-back to a live Agentworks checkout only when `AGENTWORKS_ROOT` or the process
-working directory resolves to a checkout containing these markers:
+Before `#223` decoupled the launcher for cross-harness consumption, the Codex
+plugin bound back to a live Agentworks checkout only when `AGENTWORKS_ROOT` or
+the process working directory resolved to a checkout containing these markers:
 
 - `tools/agent_equipment_config_mcp_server.py`
 - `inventory/equipment.toml`
 - `.agents/plugins/marketplace.json`
 
-The MCP launcher changes directory to the resolved data checkout before executing
-the installed `mcp/runtime/tools/agent_equipment_config_mcp_server.py` with the
-absolute path of the current Python interpreter and `-I -S`. Checkout markers
-select data; the installed runtime supplies executable code.
+In that baseline, the MCP launcher failed closed when no Agentworks checkout
+was found, and stored Codex's direct MCP map at `.mcp.json`. See
+`## Cross-Harness Packaging and Decoupled Launcher Addendum (#223)` below for
+the current `0.2.0` boundary (including workspace-aware consumer execution,
+`.codex-plugin/mcp.json`, Claude Code `.claude-plugin/` packaging, and
+plugin-scoped guard matching).
 
-## Controls
+## Historical Pre-#223 Baseline Controls
 
-- `.mcp.json` uses a direct local server map, `python3.14 -I -S`, plugin-local
-  launcher args, `env_vars = ["AGENTWORKS_ROOT"]`, default prompt approval,
-  and prompt overrides for `config.apply` and `migrate.config_apply`.
+- The Codex direct local server map (now moved to `.codex-plugin/mcp.json`)
+  uses `python3.14 -I -S`, plugin-local launcher args,
+  `env_vars = ["AGENTWORKS_ROOT"]`, default prompt approval, and prompt
+  overrides for `config.apply` and `migrate.config_apply`.
 - No static secrets, HTTP MCP endpoint, broad server environment pass-through,
   or alternate executable path is allowed by the validator.
 - The launcher rejects lookalike roots without the Agentworks marketplace marker,
   uses an absolute interpreter path and an `AGENTWORKS_ROOT`-only server
-  environment for the final `exec`, and fails closed with install guidance when
-  no trusted checkout is found.
+  environment for the final `exec`. (Pre-`#223` it exited when no checkout was
+  found; under `#223` it runs in the caller workspace instead.)
 - The guard hook no-ops unrelated tools and denies Config local-write MCP calls
   unless the tool input includes `apply_authority = "operator"`.
 - The validator requires the complete launcher and guard ASTs to match reviewed
@@ -98,7 +99,14 @@ Validation commands completed for the security-relevant surface:
 - `git diff --check`
 
 
-## Installed runtime provenance correction
+## Installed runtime provenance correction (historical; superseded by #223 below)
+
+Note: this section records the pre-`#223` runtime snapshot baseline. Its
+earlier note that `__pycache__` directories were ignored under `mcp/runtime/`
+is superseded by `## Cross-Harness Packaging and Decoupled Launcher Addendum (#223)`
+below, where the launcher runs with `-B` and both the launcher and repository
+validation fail closed on any `__pycache__` or `.pyc` entry across the plugin
+tree.
 
 The historical review above did not bind the installed plugin to executable
 server bytes. Marker-valid checkout code could replace the server after plugin
@@ -156,3 +164,132 @@ caches and files with that name are rejected. Both builder modes refuse extras
 without deleting them. Regression tests exercise rejection in both checks and
 preserve the normal-cache control. Bytecode caches remain inside the installed
 plugin trust boundary; source parity does not attest arbitrary cache contents.
+
+## Cross-Harness Packaging and Decoupled Launcher Addendum (#223)
+
+Scope: decoupling the plugin MCP launcher from mandatory `AGENTWORKS_ROOT`
+checkout discovery, moving Codex's direct MCP server map to
+`.codex-plugin/mcp.json`, adding Claude Code (`.claude-plugin/plugin.json`,
+`.claude-plugin/marketplace.json`) manifests, extending the `PreToolUse` guard
+hook to Claude Code plugin-scoped MCP server names, synchronizing the `0.2.0`
+plugin and MCP server version (verified by AST), deferring portable root
+`plugin.json`, and integrating declarative external schema fragments (`#227`).
+
+### Updated Boundary and Controls
+
+- **External consumer workspaces without `AGENTWORKS_ROOT`:** The launcher no
+  longer exits when `AGENTWORKS_ROOT` and ancestor Agentworks checkout markers
+  are absent. Instead, it keeps the caller's current working directory and
+  executes the bundled snapshot directly. When `AGENTWORKS_ROOT` or an ancestor
+  matches the three Agentworks checkout markers, it still changes directory to
+  that checkout for Agentworks-relative paths. Invalid `AGENTWORKS_ROOT` values
+  (such as unexpandable `~user` strings) and malformed or non-UTF-8 marketplace
+  files are safely ignored without crashing.
+- **Symlink-free bundled runtime and interpreter verification:** Before calling
+  `os.chdir` or `os.execve`, `bundled_server_path()` verifies that
+  `mcp/runtime/` and `mcp/runtime/tools/` contain only the expected regular,
+  non-symlink entries (`__init__.py`, `agent_equipment_config.py`,
+  `agent_equipment_config_mcp_server.py`) whose resolved paths stay contained
+  under `mcp/` (failing closed on any extra entry, `__pycache__` directory, or
+  `.pyc` file), and `resolve_python_executable()` resolves a regular executable
+  interpreter path (falling back to `/proc/self/exe` if `sys.executable` is
+  empty). Any missing, extra, or symlinked runtime entry or unresolvable
+  interpreter fails closed with exit code `2` and empty stdout.
+- **Zero consumer or checkout code execution and write anchoring:** The launcher
+  captures the caller's initial working directory (`initial_cwd`) before any
+  optional `os.chdir` to an Agentworks checkout and runs the bundled snapshot
+  with Python `-I -S -B` (never writing bytecode caches under `mcp/runtime/`),
+  `--allowed-root <initial_cwd>`, `--forbid-write-root <installed-plugin-root>`,
+  and a minimal environment (`{}` when `AGENTWORKS_ROOT` is unset;
+  `AGENTWORKS_ROOT` only when set). Optional `AGENTWORKS_ROOT` checkout
+  discovery never re-anchors writes to the Agentworks checkout, and writes
+  targeting inside the installed plugin root always fail closed
+  (`ownership_boundary_violation`). Hostile shadow modules
+  (`tools/agent_equipment_config_mcp_server.py`,
+  `tools/agent_equipment_config.py`, `tools/__init__.py`, `json.py`,
+  `sitecustomize.py`) placed in an external consumer workspace cannot execute.
+  Builder `--check` and repository integrity validation (both default and
+  `--final-closeout`) reject any `__pycache__` or `.pyc` entry under the
+  runtime bundle and plugin tree.
+- **Closed-world AST, probe, and version parity (`#222`):**
+  `tools/validate_agentworks_integrity.py` updates `REVIEWED_LAUNCHER_SOURCE`,
+  `REVIEWED_GUARD_SOURCE`, and their isolated `-I -S -c` probes while
+  preserving byte-parsed full-AST verification and never reopening or executing
+  candidate files. It also AST-parses `SERVER_VERSION` from
+  `tools/agent_equipment_config_mcp_server.py` bytes (zero execution) to verify
+  exact `0.2.0` parity across manifests and the MCP server.
+- **Cross-harness manifest isolation and closed-world allowlists:**
+  - Codex's direct MCP map is relocated to `.codex-plugin/mcp.json` (and
+    referenced from `.codex-plugin/plugin.json`) so it never collides with
+    Claude Code's root `.mcp.json` auto-discovery slot.
+  - Portable root `plugin.json` is intentionally deferred alongside Codex
+    Agent-Plugins alignment and `#218` because upstream Codex prefers root
+    `plugin.json` over `.codex-plugin/plugin.json`, hardcodes `./mcp.json`, and
+    clears hooks without `extensions["com.openai"]`. The validator forbids
+    stray root `.mcp.json` and `plugin.json` files.
+  - `plugins/agent-equipment-config/.claude-plugin/plugin.json` is validated
+    with closed key allowlists (including typed `homepage`, `license`,
+    `keywords`, closed `author` keys, inline `mcpServers` running
+    `python3.14 -I -S ${CLAUDE_PLUGIN_ROOT}/mcp/agent_equipment_config_launcher.py`,
+    and forbidding duplicate `hooks` or `skills` keys).
+  - `.claude-plugin/marketplace.json` enforces closed-world key allowlists on
+    top-level (`name`, `owner`, `description`, `plugins`), `owner` (`name`,
+    `url`), and plugin entries (`name`, `description`, `source`, `category`),
+    rejecting arbitrary extra keys (`hooks`, `mcpServers`, `commands`,
+    `strict`) or unreviewed plugin records.
+- **Per-harness hook boundary and write-target containment:** Claude Code loads
+  `hooks/hooks.json` (`"${CLAUDE_PLUGIN_ROOT}/hooks/config_write_guard.py" --host claude-code`)
+  and Codex loads `.codex-plugin/hooks.json`
+  (`"${PLUGIN_ROOT}/hooks/config_write_guard.py" --host codex`), so each harness
+  resolves only its own plugin root variable and identifies itself explicitly
+  via `--host`. `hooks/config_write_guard.py` matches both bare
+  (`mcp__agent-equipment-config__...`) and Claude Code plugin-scoped
+  (`mcp__plugin_agent-equipment-config_agent-equipment-config__...`) local-write
+  MCP tool names while ignoring unrelated and lookalike servers. It reads stdin
+  as raw bytes, decodes UTF-8 explicitly, and fails closed with
+  `permissionDecision: "deny"` on any input/runtime error, leading or trailing
+  whitespace, over-length targets, disallowed characters, `migrate.config_apply`
+  calls exceeding the 8-layer (`LAYER_PRECEDENCE`) MCP guard limit (directing to
+  the direct bundled CLI with the full layer set), missing
+  `apply_authority = "operator"`, or any host other than `--host claude-code`.
+  Under `--host claude-code`, when `apply_authority = "operator"` is present and
+  inputs are valid, it returns `permissionDecision: "ask"` naming the tool and
+  an omitted-layers warning — showing the caller-written target and the number
+  of supplied `layer_paths` for `config.apply`, or listing the supplied
+  `layer_paths` numbered in full for `migrate.config_apply` (neither shows the
+  values that change) — so Claude Code prompts the operator for confirmation;
+  under
+  `--host codex` (or an unidentified host), it emits `permissionDecision: "deny"`
+  and routes local writes to the direct bundled CLI. Inside the runtime, local
+  write surfaces open the canonical write root component-by-component with
+  `O_NOFOLLOW`, retain the verified `root_fd` across validation, existence
+  checks, reads, and atomic writes (accepting verified root aliases without
+  following in-root symlinks), enforce `.toml` containment under the
+  operator-anchored root, use atomic no-replace creation for `create-layer`, and
+  evaluate optional `layer_paths` on `config.apply`. Harnesses without an
+  interactive `PreToolUse` `"ask"` hook surface (including Codex, Antigravity,
+  and Pi) do not rely on hook `"ask"` prompts and route local writes through the
+  direct bundled CLI or host tool approval controls alongside the runtime's
+  checks.
+
+### Security Analysis Rationale (#223)
+
+Account-backed Codex Security diff scanning is deferred (tracked in `#229`). A
+narrower, self-contained security analysis covers the complete executable and
+packaging boundary of `#223`: full-AST closed-world verification of both
+launcher and guard hook modules without executing candidate code, closed-world
+manifest allowlist and forbidden-path checks, byte-parity snapshot verification,
+AST-only `SERVER_VERSION` parity checks, isolated subprocess tests exercising
+hostile consumer shadow modules, symlink escapes, malformed inputs, and
+plugin-scoped guard decisions, plus independent multi-axis review (intent,
+runtime, structure).
+
+- **Verification and deferrals:** Local Claude Code verification passed
+  (`claude plugin validate --strict`, standalone non-Agentworks MCP launch at
+  `0.2.0`, external schema fragment resolution, and `PreToolUse` guard hook).
+  Signed-in model/API tests, GitHub install/update until merged,
+  macOS/Windows/cloud, and account-backed Codex live review (tracked in `#229`)
+  remain untested/deferred; live user-home plugin installation requires
+  separate operator confirmation; portable root `plugin.json` and external
+  dependency/upgrade authority are deferred alongside Codex Agent-Plugins
+  alignment and `#218`.

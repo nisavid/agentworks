@@ -3,13 +3,13 @@ schema_version = "agentworks.equipment-stock.v1"
 [[equipment]]
 id = "agent-equipment-config"
 name = "Agent Equipment Config"
-summary = "Shared Config runtime slice for loading TOML policy layers, explaining effective configuration, and exposing CLI and MCP parity."
+summary = "Shared Config runtime slice for loading TOML policy layers, composing declarative external schema fragments, explaining effective configuration, and exposing CLI and cross-harness MCP parity."
 promotion_state = "published"
 delivery_compliance = "passed"
 shop_card = "docs/equipment/shop-cards/agent-equipment-config.md"
 inspection_test_plan = "docs/equipment/inspection-test-plans/agent-equipment-config.md"
 closeout_record = "docs/closeout/agent-equipment-config-delivery-retrofit.md"
-notes = "Published runtime slice from #23 and #135 with Codex gear-up validation recorded in the ITP and closeout evidence."
+notes = "Published runtime slice from #23 and #135, extended in #227 and #223 with declarative external schema fragments, a workspace-aware bundled MCP launcher, and cross-harness Codex and Claude Code plugin manifests (version 0.2.0; portable root plugin.json deferred alongside Codex Agent-Plugins alignment and #218). Validation and explicit deferrals are recorded in the ITP and closeout evidence."
 
 [[equipment.components]]
 name = "Config CLI runtime"
@@ -53,14 +53,24 @@ status = "required"
 paths = [
   ".agents/plugins/marketplace.json",
   "plugins/agent-equipment-config/.codex-plugin/plugin.json",
-  "plugins/agent-equipment-config/.mcp.json",
+  "plugins/agent-equipment-config/.codex-plugin/mcp.json",
+  "plugins/agent-equipment-config/.codex-plugin/hooks.json",
   "plugins/agent-equipment-config/mcp/agent_equipment_config_launcher.py",
   "plugins/agent-equipment-config/mcp/runtime/tools/__init__.py",
   "plugins/agent-equipment-config/mcp/runtime/tools/agent_equipment_config.py",
   "plugins/agent-equipment-config/mcp/runtime/tools/agent_equipment_config_mcp_server.py",
-  "plugins/agent-equipment-config/hooks/hooks.json",
   "plugins/agent-equipment-config/hooks/config_write_guard.py",
   "plugins/agent-equipment-config/README.md",
+]
+
+[[equipment.components]]
+name = "Cross-harness plugin manifests"
+kind = "plugin"
+status = "required"
+paths = [
+  ".claude-plugin/marketplace.json",
+  "plugins/agent-equipment-config/.claude-plugin/plugin.json",
+  "plugins/agent-equipment-config/hooks/hooks.json",
 ]
 
 [[equipment.components]]

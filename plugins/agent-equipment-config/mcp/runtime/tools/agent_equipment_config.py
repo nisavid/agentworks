@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import errno
 import hashlib
@@ -9,14 +10,14 @@ import json
 import math
 import os
 import re
+import secrets
 import stat
 import sys
-import tempfile
 import tomllib
 from json import JSONDecodeError
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, TextIO
+from typing import Any, Callable, Iterable, Iterator, TextIO
 
 
 JSONValue = dict[str, Any] | list[Any] | str | int | float | bool | None
@@ -1436,10 +1437,14 @@ def migration_apply_candidate_keys(
     *,
     apply: bool,
     apply_authority: str | None,
+    target_errors_by_order: dict[int, str | None] | None = None,
 ) -> set[tuple[int, str]]:
     candidates: set[tuple[int, str]] = set()
     for layer_index, layer in enumerate(layers):
         authorized, _authority = migration_apply_authority(layers, apply_authority, layer)
+        target_invalid = apply and bool(
+            target_errors_by_order is not None and target_errors_by_order.get(layer.source_order) is not None
+        )
         versions = fragment_versions(layer)
         for fragment in fragments:
             source_version = versions.get(fragment.namespace)
@@ -1449,6 +1454,7 @@ def migration_apply_candidate_keys(
             if (
                 not layer.trusted
                 or layer.category not in MIGRATION_APPLY_SOURCE_CATEGORIES
+                or target_invalid
                 or migration is None
                 or (apply and not authorized)
             ):
@@ -1547,27 +1553,557 @@ def render_migration_source_from_text(text: str, layer: Layer, fragment: SchemaF
     return "".join(lines)
 
 
-def atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> None:
-    if mode is None:
-        try:
-            mode = stat.S_IMODE(path.stat().st_mode)
-        except FileNotFoundError:
-            mode = 0o644
-    temporary_path: str | None = None
+def raw_path_has_trailing_dir_syntax(raw_text: str) -> bool:
+    return raw_text.endswith(("/", "\\", "/.", "\\.")) or raw_text in {".", ".."}
+
+
+def resolve_allowed_write_root(allowed_root: Path | None = None) -> tuple[Path, Path]:
     try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as temporary:
-            temporary_path = temporary.name
-            temporary.write(text)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-        os.chmod(temporary_path, mode)
-        os.replace(temporary_path, path)
-    finally:
-        if temporary_path is not None:
+        raw_root = Path.cwd() if allowed_root is None else allowed_root
+    except OSError as exc:
+        raise ConfigError(f"allowed write root is not accessible: {exc.strerror or exc}") from exc
+    if "\x00" in str(raw_root):
+        raise ConfigError("allowed write root must not contain NUL bytes")
+    try:
+        resolved_root = raw_root.resolve(strict=True)
+    except OSError as exc:
+        raise ConfigError(f"allowed write root {raw_root} is not accessible: {exc.strerror or exc}") from exc
+    if not resolved_root.is_dir():
+        raise ConfigError(f"allowed write root {raw_root} must be a directory")
+    return Path(os.path.abspath(raw_root)), resolved_root
+
+
+def open_root_dir_fd_no_follow(
+    resolved_root: Path,
+    *,
+    expected_root_identity: tuple[int, int] | None = None,
+) -> int:
+    if not resolved_root.is_absolute():
+        raise ConfigError(f"allowed write root {resolved_root} must be an absolute path")
+    parts = resolved_root.parts
+    if not parts:
+        raise ConfigError(f"allowed write root {resolved_root} is invalid")
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        dir_fd = os.open(parts[0], dir_flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ConfigError("allowed write root must not traverse or target a symlink") from exc
+        raise ConfigError(f"allowed write root {resolved_root} is not accessible: {exc.strerror or exc}") from exc
+    try:
+        for part in parts[1:]:
+            if part in {"", "."}:
+                continue
+            if part == "..":
+                raise ConfigError("allowed write root must not contain '..' segments")
             try:
-                os.unlink(temporary_path)
+                next_fd = os.open(part, dir_flags, dir_fd=dir_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ConfigError("allowed write root must not traverse or target a symlink") from exc
+                if exc.errno == errno.ENOTDIR:
+                    try:
+                        if stat.S_ISLNK(os.lstat(part, dir_fd=dir_fd).st_mode):
+                            raise ConfigError("allowed write root must not traverse or target a symlink") from exc
+                    except OSError:
+                        pass
+                    raise ConfigError(f"allowed write root {resolved_root} must be a directory") from exc
+                raise ConfigError(f"allowed write root {resolved_root} is not accessible: {exc.strerror or exc}") from exc
+            os.close(dir_fd)
+            dir_fd = next_fd
+        st = os.fstat(dir_fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise ConfigError(f"allowed write root {resolved_root} must be a directory")
+        if expected_root_identity is not None and (st.st_dev, st.st_ino) != expected_root_identity:
+            raise ConfigError(
+                f"allowed write root {resolved_root} changed device or inode since server startup"
+            )
+    except BaseException:
+        os.close(dir_fd)
+        raise
+    return dir_fd
+
+
+@contextlib.contextmanager
+def open_pinned_write_root(
+    resolved_root: Path,
+    *,
+    expected_root_identity: tuple[int, int] | None = None,
+) -> Iterator[int]:
+    root_fd = open_root_dir_fd_no_follow(resolved_root, expected_root_identity=expected_root_identity)
+    try:
+        yield root_fd
+    finally:
+        os.close(root_fd)
+
+
+def capture_allowed_write_root_identity(allowed_root: Path | None = None) -> tuple[int, int]:
+    _raw_root_abs, canonical_root = resolve_allowed_write_root(allowed_root)
+    with open_pinned_write_root(canonical_root) as root_fd:
+        st = os.fstat(root_fd)
+        return (st.st_dev, st.st_ino)
+
+
+def lstat_target_under_root_fd(
+    validated_target: Path,
+    resolved_root: Path,
+    root_fd: int,
+) -> os.stat_result | None:
+    rel = validated_target.relative_to(resolved_root)
+    parts = [part for part in rel.parts if part not in {"", "."}]
+    if not parts or any(part == ".." for part in parts):
+        raise ConfigError("write target path is invalid")
+    nofollow_dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    current_fd = root_fd
+    owns_fd = False
+    try:
+        for part in parts[:-1]:
+            try:
+                next_fd = os.open(part, nofollow_dir_flags, dir_fd=current_fd)
             except FileNotFoundError:
+                return None
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ConfigError("write target path must not traverse or target a symlink") from exc
+                if exc.errno == errno.ENOTDIR:
+                    try:
+                        if stat.S_ISLNK(os.lstat(part, dir_fd=current_fd).st_mode):
+                            raise ConfigError("write target path must not traverse or target a symlink") from exc
+                    except OSError:
+                        pass
+                    raise ConfigError("write target parent must be a directory") from exc
+                raise
+            if owns_fd:
+                os.close(current_fd)
+            current_fd = next_fd
+            owns_fd = True
+        try:
+            st = os.lstat(parts[-1], dir_fd=current_fd)
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            raise ConfigError("write target path must not traverse or target a symlink")
+        return st
+    finally:
+        if owns_fd:
+            os.close(current_fd)
+
+
+def validate_write_target_under_root_fd(
+    target: Path | str,
+    *,
+    raw_root_abs: Path,
+    resolved_root: Path,
+    root_fd: int,
+    forbidden_write_roots: Iterable[Path] = (),
+) -> tuple[Path | None, Path | None, str | None]:
+    raw_text = os.fspath(target)
+    if not raw_text or "\x00" in raw_text:
+        return None, None, "write target path is invalid"
+    if raw_path_has_trailing_dir_syntax(raw_text):
+        return None, None, "write target path must be a .toml file, not a directory"
+    target_path = Path(raw_text)
+    if ".." in target_path.parts:
+        return None, None, "write target path must not contain '..' segments"
+    try:
+        root_stat = os.fstat(root_fd)
+    except OSError as exc:
+        return None, None, f"allowed write root {resolved_root} is not accessible: {exc.strerror or exc}"
+    if not stat.S_ISDIR(root_stat.st_mode):
+        return None, None, f"allowed write root {resolved_root} must be a directory"
+    root_identity = (root_stat.st_dev, root_stat.st_ino)
+
+    abs_target = target_path if target_path.is_absolute() else (Path.cwd() / target_path)
+    tail: tuple[str, ...] | None = None
+    for prefix in (resolved_root, raw_root_abs):
+        try:
+            rel = abs_target.relative_to(prefix)
+        except ValueError:
+            continue
+        tail = rel.parts
+        break
+    if tail is None and not target_path.is_absolute():
+        try:
+            cwd_stat = os.stat(Path.cwd())
+        except OSError:
+            cwd_stat = None
+        if cwd_stat is not None and (cwd_stat.st_dev, cwd_stat.st_ino) == root_identity:
+            tail = target_path.parts
+    if tail is None and target_path.is_absolute():
+        is_filesystem_root = resolved_root == Path(resolved_root.anchor)
+        for ancestor in reversed(abs_target.parents):
+            if not is_filesystem_root and ancestor == Path(ancestor.anchor):
+                continue
+            try:
+                anc_stat = os.stat(ancestor)
+            except OSError:
+                continue
+            if not stat.S_ISDIR(anc_stat.st_mode):
+                continue
+            if (anc_stat.st_dev, anc_stat.st_ino) != root_identity:
+                try:
+                    anc_resolved = ancestor.resolve(strict=True)
+                except OSError:
+                    continue
+                if anc_resolved.is_relative_to(resolved_root):
+                    break
+                continue
+            try:
+                if ancestor.resolve(strict=True) != resolved_root:
+                    continue
+            except OSError:
+                continue
+            try:
+                tail = abs_target.relative_to(ancestor).parts
+            except ValueError:
+                continue
+            break
+    if tail is None:
+        return None, None, f"write target must sit under allowed root {resolved_root.as_posix()}"
+
+    clean_parts: list[str] = []
+    for part in tail:
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            return None, None, "write target path must not contain '..' segments"
+        clean_parts.append(part)
+    if not clean_parts:
+        return None, None, "write target must be a .toml file inside the allowed root"
+
+    nofollow_dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    current_fd = root_fd
+    owns_fd = False
+    try:
+        for index, part in enumerate(clean_parts):
+            try:
+                st = os.lstat(part, dir_fd=current_fd)
+            except FileNotFoundError:
+                break
+            except OSError as exc:
+                return None, None, f"write target path cannot be inspected: {exc.strerror or exc}"
+            if stat.S_ISLNK(st.st_mode):
+                return None, None, "write target path must not traverse or target a symlink"
+            is_last = index == len(clean_parts) - 1
+            if is_last:
+                if not stat.S_ISREG(st.st_mode):
+                    return None, None, "write target must be a regular .toml file"
+            else:
+                if not stat.S_ISDIR(st.st_mode):
+                    return None, None, "write target parent must be a directory"
+                try:
+                    next_fd = os.open(part, nofollow_dir_flags, dir_fd=current_fd)
+                except FileNotFoundError:
+                    break
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        return None, None, "write target path must not traverse or target a symlink"
+                    if exc.errno == errno.ENOTDIR:
+                        try:
+                            if stat.S_ISLNK(os.lstat(part, dir_fd=current_fd).st_mode):
+                                return None, None, "write target path must not traverse or target a symlink"
+                        except OSError:
+                            pass
+                        return None, None, "write target parent must be a directory"
+                    return None, None, f"write target path cannot be inspected: {exc.strerror or exc}"
+                if owns_fd:
+                    os.close(current_fd)
+                current_fd = next_fd
+                owns_fd = True
+    finally:
+        if owns_fd:
+            os.close(current_fd)
+
+    current = resolved_root.joinpath(*clean_parts)
+    try:
+        current.relative_to(resolved_root)
+    except ValueError:
+        return None, None, f"write target must sit under allowed root {resolved_root.as_posix()}"
+    if current.suffix != ".toml" or target_path.suffix != ".toml":
+        return None, None, "write target must end in .toml"
+    for forbidden_root in forbidden_write_roots:
+        forbidden_text = os.fspath(forbidden_root)
+        if "\x00" in forbidden_text:
+            return None, None, "forbidden write root must not contain NUL bytes"
+        try:
+            resolved_forbidden = Path(forbidden_text).resolve(strict=False)
+        except OSError as exc:
+            return None, None, f"forbidden write root is not accessible: {exc.strerror or exc}"
+        if current == resolved_forbidden or current.is_relative_to(resolved_forbidden):
+            return None, None, f"write target must not sit under forbidden root {resolved_forbidden.as_posix()}"
+    return current, resolved_root, None
+
+
+def validate_write_target(
+    target: Path | str,
+    *,
+    allowed_root: Path | None = None,
+    forbidden_write_roots: Iterable[Path] = (),
+    root_fd: int | None = None,
+    resolved_root: Path | None = None,
+    expected_root_identity: tuple[int, int] | None = None,
+) -> tuple[Path | None, Path | None, str | None]:
+    if (root_fd is None) != (resolved_root is None):
+        raise ValueError("root_fd and resolved_root must either both be provided or both be None")
+    raw_text = os.fspath(target)
+    if not raw_text or "\x00" in raw_text:
+        return None, None, "write target path is invalid"
+    if raw_path_has_trailing_dir_syntax(raw_text):
+        return None, None, "write target path must be a .toml file, not a directory"
+    if ".." in Path(raw_text).parts:
+        return None, None, "write target path must not contain '..' segments"
+    try:
+        if resolved_root is not None and root_fd is not None:
+            raw_root_abs = Path(os.path.abspath(Path.cwd() if allowed_root is None else allowed_root))
+            canonical_root = resolved_root
+            if expected_root_identity is not None:
+                st = os.fstat(root_fd)
+                if (st.st_dev, st.st_ino) != expected_root_identity:
+                    return (
+                        None,
+                        None,
+                        f"allowed write root {canonical_root} changed device or inode since server startup",
+                    )
+        else:
+            raw_root_abs, canonical_root = resolve_allowed_write_root(allowed_root)
+    except (ConfigError, OSError) as exc:
+        return None, None, str(exc)
+
+    if root_fd is not None:
+        return validate_write_target_under_root_fd(
+            target,
+            raw_root_abs=raw_root_abs,
+            resolved_root=canonical_root,
+            root_fd=root_fd,
+            forbidden_write_roots=forbidden_write_roots,
+        )
+    try:
+        with open_pinned_write_root(
+            canonical_root,
+            expected_root_identity=expected_root_identity,
+        ) as pinned_fd:
+            return validate_write_target_under_root_fd(
+                target,
+                raw_root_abs=raw_root_abs,
+                resolved_root=canonical_root,
+                root_fd=pinned_fd,
+                forbidden_write_roots=forbidden_write_roots,
+            )
+    except ConfigError as exc:
+        return None, None, str(exc)
+
+
+def open_parent_dir_fd_no_follow(
+    validated_target: Path,
+    resolved_root: Path,
+    *,
+    root_fd: int | None = None,
+) -> tuple[int, str]:
+    rel = validated_target.relative_to(resolved_root)
+    if not rel.parts:
+        raise ConfigError("write target must be a .toml file inside the allowed root")
+    nofollow_dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = os.dup(root_fd) if root_fd is not None else open_root_dir_fd_no_follow(resolved_root)
+    try:
+        for part in rel.parts[:-1]:
+            try:
+                next_fd = os.open(part, nofollow_dir_flags, dir_fd=dir_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ConfigError("write target path must not traverse or target a symlink") from exc
+                if exc.errno == errno.ENOTDIR:
+                    try:
+                        if stat.S_ISLNK(os.lstat(part, dir_fd=dir_fd).st_mode):
+                            raise ConfigError("write target path must not traverse or target a symlink") from exc
+                    except OSError:
+                        pass
+                raise
+            os.close(dir_fd)
+            dir_fd = next_fd
+    except BaseException:
+        os.close(dir_fd)
+        raise
+    return dir_fd, rel.parts[-1]
+
+
+@contextlib.contextmanager
+def resolve_pinned_write_target(
+    path: Path | str,
+    *,
+    allowed_root: Path | None = None,
+    forbidden_write_roots: Iterable[Path] = (),
+    validated_root: Path | None = None,
+    root_fd: int | None = None,
+) -> Iterator[tuple[Path, Path, int]]:
+    if validated_root is not None and isinstance(path, Path):
+        if root_fd is not None:
+            yield path, validated_root, root_fd
+        else:
+            with open_pinned_write_root(validated_root) as pinned_fd:
+                yield path, validated_root, pinned_fd
+        return
+    _raw_root_abs, resolved_root = resolve_allowed_write_root(allowed_root)
+    cm: contextlib.AbstractContextManager[int] = (
+        contextlib.nullcontext(root_fd) if root_fd is not None else open_pinned_write_root(resolved_root)
+    )
+    with cm as pinned_fd:
+        validated_path, resolved_root_out, target_error = validate_write_target(
+            path,
+            allowed_root=allowed_root,
+            forbidden_write_roots=forbidden_write_roots,
+            root_fd=pinned_fd,
+            resolved_root=resolved_root,
+        )
+        if target_error is not None or validated_path is None or resolved_root_out is None:
+            raise ConfigError(target_error or "write target is invalid")
+        yield validated_path, resolved_root_out, pinned_fd
+
+
+def read_regular_text_no_follow(
+    path: Path | str,
+    *,
+    allowed_root: Path | None = None,
+    forbidden_write_roots: Iterable[Path] = (),
+    validated_root: Path | None = None,
+    root_fd: int | None = None,
+) -> str:
+    with resolve_pinned_write_target(
+        path,
+        allowed_root=allowed_root,
+        forbidden_write_roots=forbidden_write_roots,
+        validated_root=validated_root,
+        root_fd=root_fd,
+    ) as (validated_path, resolved_root, active_root_fd):
+        dir_fd, filename = open_parent_dir_fd_no_follow(validated_path, resolved_root, root_fd=active_root_fd)
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                fd = os.open(filename, flags, dir_fd=dir_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ConfigError("write target path must not traverse or target a symlink") from exc
+                raise
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise ConfigError("write target must be a regular .toml file")
+                chunks: list[bytes] = []
+                while True:
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(dir_fd)
+    normalized = b"".join(chunks).decode("utf-8").replace("\r\n", "\n")
+    if "\r" in normalized:
+        raise ConfigError("write target must not contain bare carriage-return (\\r) line endings")
+    return normalized
+
+
+HARD_LINK_UNSUPPORTED_ERRNOS = frozenset(
+    code
+    for name in ("EPERM", "EOPNOTSUPP", "EXDEV", "ENOTSUP", "ENOSYS")
+    if (code := getattr(errno, name, None)) is not None
+)
+
+
+def write_all_fd(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(data):
+        written += os.write(fd, view[written:])
+
+
+def create_temp_file_in_dir_fd(dir_fd: int, data: bytes, mode: int) -> tuple[str, int]:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(16):
+        candidate = f".aec-{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(candidate, flags, mode, dir_fd=dir_fd)
+        except FileExistsError:
+            continue
+        try:
+            os.fchmod(fd, mode)
+            write_all_fd(fd, data)
+            os.fsync(fd)
+        except BaseException:
+            os.close(fd)
+            try:
+                os.unlink(candidate, dir_fd=dir_fd)
+            except OSError:
                 pass
+            raise
+        return candidate, fd
+    raise OSError(errno.EEXIST, "could not create temporary file")
+
+
+def atomic_write_text(
+    path: Path | str,
+    text: str,
+    *,
+    mode: int | None = None,
+    allowed_root: Path | None = None,
+    forbidden_write_roots: Iterable[Path] = (),
+    create_only: bool = False,
+    validated_root: Path | None = None,
+    root_fd: int | None = None,
+) -> None:
+    data = text.encode("utf-8")
+    with resolve_pinned_write_target(
+        path,
+        allowed_root=allowed_root,
+        forbidden_write_roots=forbidden_write_roots,
+        validated_root=validated_root,
+        root_fd=root_fd,
+    ) as (validated_path, resolved_root, active_root_fd):
+        dir_fd, filename = open_parent_dir_fd_no_follow(validated_path, resolved_root, root_fd=active_root_fd)
+        try:
+            temp_name: str | None = None
+            temp_fd: int | None = None
+            try:
+                if create_only:
+                    target_mode = 0o644 if mode is None else mode
+                    temp_name, temp_fd = create_temp_file_in_dir_fd(dir_fd, data, target_mode)
+                    expected_stat = os.fstat(temp_fd)
+                    try:
+                        os.link(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
+                    except OSError as exc:
+                        if exc.errno in HARD_LINK_UNSUPPORTED_ERRNOS:
+                            raise OSError(
+                                exc.errno,
+                                "atomic create-layer write requires hard-link support in the destination filesystem; otherwise fails without writing",
+                            ) from exc
+                        raise
+                    linked_stat = os.lstat(filename, dir_fd=dir_fd)
+                    if (linked_stat.st_dev, linked_stat.st_ino) != (expected_stat.st_dev, expected_stat.st_ino):
+                        raise ConfigError("atomic create-layer target inode mismatch after hard link")
+                else:
+                    st = os.lstat(filename, dir_fd=dir_fd)
+                    if stat.S_ISLNK(st.st_mode):
+                        raise ConfigError("write target path must not traverse or target a symlink")
+                    if not stat.S_ISREG(st.st_mode):
+                        raise ConfigError("write target must be a regular .toml file")
+                    target_mode = stat.S_IMODE(st.st_mode) if mode is None else mode
+                    temp_name, temp_fd = create_temp_file_in_dir_fd(dir_fd, data, target_mode)
+                    os.close(temp_fd)
+                    temp_fd = None
+                    os.replace(temp_name, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                    temp_name = None
+            finally:
+                try:
+                    if temp_fd is not None:
+                        os.close(temp_fd)
+                finally:
+                    if temp_name is not None:
+                        try:
+                            os.unlink(temp_name, dir_fd=dir_fd)
+                        except OSError:
+                            pass
+        finally:
+            os.close(dir_fd)
 
 
 def toml_key(key: str) -> str:
@@ -1688,153 +2224,247 @@ def migration_apply_safety_refusal_reason(effective: dict[str, Any]) -> str | No
 
 
 def migration_apply(
-    layer_paths: list[Path],
+    layer_paths: Iterable[Path | str],
     fragments: list[SchemaFragment],
     *,
     apply: bool = False,
     apply_authority: str | None = None,
+    allowed_root: Path | None = None,
+    forbidden_write_roots: Iterable[Path] = (),
+    expected_root_identity: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     fragments = validate_registered_fragments(fragments)
-    source_snapshots: dict[Path, str] = {}
-    layers = load_layers(layer_paths, source_snapshots=source_snapshots)
-    effective = effective_config_from_layers(layers, fragments, requested_behavior="mutation")
-    accepted_migrations = migration_apply_candidate_keys(
-        layers,
-        fragments,
-        apply=apply,
-        apply_authority=apply_authority,
-    )
-    projected_effective = effective_config_from_layers(
-        projected_migration_layers(layers, fragments, accepted_migrations=accepted_migrations),
-        fragments,
-        requested_behavior="mutation",
-    )
-    applications: list[dict[str, Any]] = []
-    refusals: list[dict[str, Any]] = []
-    audit_records: list[dict[str, Any]] = []
-    pending_writes: dict[Path, dict[str, Any]] = {}
-    for layer in layers:
-        authorized, authority = migration_apply_authority(layers, apply_authority, layer)
-        versions = fragment_versions(layer)
-        for fragment in fragments:
-            source_version = versions.get(fragment.namespace)
-            if source_version is None or source_version >= fragment.version:
-                continue
-            migration = migration_for_version(fragment, source_version)
-            reason: str | None = None
-            if not layer.trusted:
-                reason = "source is not trusted for migration apply"
-            elif layer.category not in MIGRATION_APPLY_SOURCE_CATEGORIES:
-                reason = "source category is not eligible for migration apply"
-            elif migration is None:
-                reason = "no registered migration for stale schema"
-            elif (safety_reason := migration_apply_safety_refusal_reason(projected_effective)) is not None:
-                reason = safety_reason
-            elif apply and not authorized:
-                reason = "missing migration apply authority"
-            changes: list[dict[str, Any]] = []
-            if reason is None and migration is not None:
-                changes, reason = migration_change_set(layer, fragment, migration, source_version)
-            if reason is not None:
-                refusal = migration_refusal(
-                    layer,
-                    fragment,
-                    from_version=source_version,
-                    reason=reason,
-                    authority=authority,
-                )
-                refusals.append(refusal)
-                audit_records.append(refusal["audit_record"])
-                continue
-            decision = "authorized" if apply else "dry-run"
-            record = migration_apply_audit_record(
-                layer,
-                fragment,
-                from_version=source_version,
-                decision=decision,
-                authority=authority,
-            )
-            application = {
-                "source": layer.path,
-                "source_layer": layer.name,
-                "source_category": layer.category,
-                "namespace": fragment.namespace,
-                "from_version": source_version,
-                "to_version": fragment.version,
-                "decision": decision,
-                "write_authorized": authorized,
-                "dry_run_would_write": not apply,
-                "write_performed": False,
-                "changes": changes,
-                "audit_record": record,
-            }
-            if apply:
-                path = Path(layer.path)
-                staged = pending_writes.get(path)
-                snapshot_key = path.resolve()
-                original_text = source_snapshots[snapshot_key]
-                base_text = staged["text"] if staged is not None else original_text
-                next_text = render_migration_source_from_text(base_text, layer, fragment, migration)
-                if staged is None:
-                    staged = {"text": next_text, "original_text": original_text, "items": []}
-                    pending_writes[path] = staged
-                else:
-                    staged["text"] = next_text
-                staged["items"].append((application, layer, fragment, source_version, authority))
-                audit_records.append(record)
-            else:
-                audit_records.append(record)
-            applications.append(application)
-    partial_application = False
-    write_failures: list[dict[str, Any]] = []
-    if apply and refusals:
-        for staged in pending_writes.values():
-            for application, _layer, _fragment, _source_version, _authority in staged["items"]:
-                application["decision"] = "blocked"
-                application["audit_record"]["decision"] = "blocked"
-                application["audit_record"]["result"] = "blocked by refusal"
-    elif apply:
-        for path, staged in pending_writes.items():
+    raw_paths = list(layer_paths)
+    forbidden_roots = tuple(forbidden_write_roots)
+    with contextlib.ExitStack() as stack:
+        root_fd: int | None = None
+        root_error: str | None = None
+        raw_root_abs: Path | None = None
+        canonical_root: Path | None = None
+        validated_by_order: dict[int, tuple[Path | None, Path | None, str | None]] = {}
+        pinned_snapshots_by_order: dict[int, str] = {}
+        text_overrides_by_index: dict[int, str] = {}
+        if apply:
             try:
-                if path.read_text(encoding="utf-8") != staged["original_text"]:
-                    raise ConfigError("source changed since migration planning")
-                atomic_write_text(path, staged["text"])
-            except (ConfigError, OSError) as exc:
-                partial_application = any(item["write_performed"] for item in applications)
-                failure = {
-                    "source": path.as_posix(),
-                    "reason": exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc),
-                }
-                write_failures.append(failure)
-                for application, _layer, _fragment, _source_version, _authority in staged["items"]:
-                    application["decision"] = "write-failed"
-                    application["write_failure"] = failure
-                break
-            for application, layer, fragment, source_version, authority in staged["items"]:
-                application["decision"] = "applied"
-                application["write_performed"] = True
-                mutation_record = migration_apply_audit_record(
+                raw_root_abs, canonical_root = resolve_allowed_write_root(allowed_root)
+                root_fd = stack.enter_context(
+                    open_pinned_write_root(
+                        canonical_root,
+                        expected_root_identity=expected_root_identity,
+                    )
+                )
+            except ConfigError as exc:
+                if expected_root_identity is not None:
+                    raise
+                root_error = str(exc)
+            for order, raw_path in enumerate(raw_paths):
+                if root_error is not None or raw_root_abs is None or canonical_root is None or root_fd is None:
+                    validated_by_order[order] = (
+                        None,
+                        None,
+                        root_error or "allowed write root is invalid",
+                    )
+                    continue
+                validated_target, resolved_root, target_error = validate_write_target_under_root_fd(
+                    raw_path,
+                    raw_root_abs=raw_root_abs,
+                    resolved_root=canonical_root,
+                    root_fd=root_fd,
+                    forbidden_write_roots=forbidden_roots,
+                )
+                validated_by_order[order] = (validated_target, resolved_root, target_error)
+                if target_error is None and validated_target is not None and resolved_root is not None:
+                    try:
+                        pinned_text = read_regular_text_no_follow(
+                            validated_target,
+                            validated_root=resolved_root,
+                            root_fd=root_fd,
+                        )
+                    except FileNotFoundError as exc:
+                        detail = exc.strerror or str(exc)
+                        raise ConfigError(f"could not read {os.fspath(raw_path)}: {detail}") from exc
+                    except (ConfigError, OSError, UnicodeDecodeError) as exc:
+                        detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+                        validated_by_order[order] = (None, None, detail)
+                    else:
+                        text_overrides_by_index[order] = pinned_text
+                        pinned_snapshots_by_order[order] = pinned_text
+                elif target_error is not None and "forbidden root" in target_error:
+                    ctx_target, ctx_root, ctx_err = validate_write_target_under_root_fd(
+                        raw_path,
+                        raw_root_abs=raw_root_abs,
+                        resolved_root=canonical_root,
+                        root_fd=root_fd,
+                        forbidden_write_roots=(),
+                    )
+                    if ctx_err is None and ctx_target is not None and ctx_root is not None:
+                        try:
+                            text_overrides_by_index[order] = read_regular_text_no_follow(
+                                ctx_target,
+                                validated_root=ctx_root,
+                                root_fd=root_fd,
+                            )
+                        except (ConfigError, OSError, UnicodeDecodeError):
+                            pass
+        source_snapshots: dict[Path, str] | None = None if apply else {}
+        layers = load_layers(
+            raw_paths,
+            source_snapshots=source_snapshots,
+            text_overrides_by_index=text_overrides_by_index if apply else None,
+        )
+        effective = effective_config_from_layers(layers, fragments, requested_behavior="mutation")
+        accepted_migrations = migration_apply_candidate_keys(
+            layers,
+            fragments,
+            apply=apply,
+            apply_authority=apply_authority,
+            target_errors_by_order={order: item[2] for order, item in validated_by_order.items()} if apply else None,
+        )
+        projected_effective = effective_config_from_layers(
+            projected_migration_layers(layers, fragments, accepted_migrations=accepted_migrations),
+            fragments,
+            requested_behavior="mutation",
+        )
+        applications: list[dict[str, Any]] = []
+        refusals: list[dict[str, Any]] = []
+        audit_records: list[dict[str, Any]] = []
+        pending_writes: dict[Path, dict[str, Any]] = {}
+        for layer in layers:
+            authorized, authority = migration_apply_authority(layers, apply_authority, layer)
+            versions = fragment_versions(layer)
+            validated_target, resolved_root, target_error = validated_by_order.get(
+                layer.source_order, (None, None, None)
+            )
+            for fragment in fragments:
+                source_version = versions.get(fragment.namespace)
+                if source_version is None or source_version >= fragment.version:
+                    continue
+                migration = migration_for_version(fragment, source_version)
+                reason: str | None = None
+                if not layer.trusted:
+                    reason = "source is not trusted for migration apply"
+                elif layer.category not in MIGRATION_APPLY_SOURCE_CATEGORIES:
+                    reason = "source category is not eligible for migration apply"
+                elif apply and target_error is not None:
+                    reason = target_error
+                elif migration is None:
+                    reason = "no registered migration for stale schema"
+                elif (safety_reason := migration_apply_safety_refusal_reason(projected_effective)) is not None:
+                    reason = safety_reason
+                elif apply and not authorized:
+                    reason = "missing migration apply authority"
+                changes: list[dict[str, Any]] = []
+                if reason is None and migration is not None:
+                    changes, reason = migration_change_set(layer, fragment, migration, source_version)
+                if reason is not None:
+                    refusal = migration_refusal(
+                        layer,
+                        fragment,
+                        from_version=source_version,
+                        reason=reason,
+                        authority=authority,
+                    )
+                    refusals.append(refusal)
+                    audit_records.append(refusal["audit_record"])
+                    continue
+                decision = "authorized" if apply else "dry-run"
+                record = migration_apply_audit_record(
                     layer,
                     fragment,
                     from_version=source_version,
-                    decision="applied",
+                    decision=decision,
                     authority=authority,
-                    action="migration apply mutation",
-                    result="applied",
                 )
-                application["mutation_audit_record"] = mutation_record
-                audit_records.append(mutation_record)
-    return {
-        "mode": "apply" if apply else "dry-run",
-        "applied": any(application["write_performed"] for application in applications),
-        "partial_application": partial_application,
-        "applications": applications,
-        "refusals": refusals,
-        "write_failures": write_failures,
-        "audit_records": audit_records,
-        "effective_config": effective,
-        "projected_effective_config": projected_effective,
-    }
+                application = {
+                    "source": layer.path,
+                    "source_layer": layer.name,
+                    "source_category": layer.category,
+                    "namespace": fragment.namespace,
+                    "from_version": source_version,
+                    "to_version": fragment.version,
+                    "decision": decision,
+                    "write_authorized": authorized,
+                    "dry_run_would_write": not apply,
+                    "write_performed": False,
+                    "changes": changes,
+                    "audit_record": record,
+                }
+                if apply:
+                    assert validated_target is not None and resolved_root is not None
+                    path = validated_target
+                    staged = pending_writes.get(path)
+                    original_text = pinned_snapshots_by_order[layer.source_order]
+                    base_text = staged["text"] if staged is not None else original_text
+                    next_text = render_migration_source_from_text(base_text, layer, fragment, migration)
+                    if staged is None:
+                        staged = {
+                            "text": next_text,
+                            "original_text": original_text,
+                            "resolved_root": resolved_root,
+                            "items": [],
+                        }
+                        pending_writes[path] = staged
+                    else:
+                        staged["text"] = next_text
+                    staged["items"].append((application, layer, fragment, source_version, authority))
+                    audit_records.append(record)
+                else:
+                    audit_records.append(record)
+                applications.append(application)
+        partial_application = False
+        write_failures: list[dict[str, Any]] = []
+        if apply and refusals:
+            for staged in pending_writes.values():
+                for application, _layer, _fragment, _source_version, _authority in staged["items"]:
+                    application["decision"] = "blocked"
+                    application["audit_record"]["decision"] = "blocked"
+                    application["audit_record"]["result"] = "blocked by refusal"
+        elif apply:
+            for path, staged in pending_writes.items():
+                try:
+                    staged_root = staged["resolved_root"]
+                    if (
+                        read_regular_text_no_follow(path, validated_root=staged_root, root_fd=root_fd)
+                        != staged["original_text"]
+                    ):
+                        raise ConfigError("source changed since migration planning")
+                    atomic_write_text(path, staged["text"], validated_root=staged_root, root_fd=root_fd)
+                except (ConfigError, OSError, UnicodeDecodeError) as exc:
+                    partial_application = any(item["write_performed"] for item in applications)
+                    failure = {
+                        "source": path.as_posix(),
+                        "reason": exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc),
+                    }
+                    write_failures.append(failure)
+                    for application, _layer, _fragment, _source_version, _authority in staged["items"]:
+                        application["decision"] = "write-failed"
+                        application["write_failure"] = failure
+                    break
+                for application, layer, fragment, source_version, authority in staged["items"]:
+                    application["decision"] = "applied"
+                    application["write_performed"] = True
+                    mutation_record = migration_apply_audit_record(
+                        layer,
+                        fragment,
+                        from_version=source_version,
+                        decision="applied",
+                        authority=authority,
+                        action="migration apply mutation",
+                        result="applied",
+                    )
+                    application["mutation_audit_record"] = mutation_record
+                    audit_records.append(mutation_record)
+        return {
+            "mode": "apply" if apply else "dry-run",
+            "applied": any(application["write_performed"] for application in applications),
+            "partial_application": partial_application,
+            "applications": applications,
+            "refusals": refusals,
+            "write_failures": write_failures,
+            "audit_records": audit_records,
+            "effective_config": effective,
+            "projected_effective_config": projected_effective,
+        }
 
 
 def secret_reference(value: JSONValue) -> dict[str, Any] | None:
@@ -2786,34 +3416,51 @@ def authoring_roles() -> list[dict[str, str]]:
     ]
 
 
-def read_config_text(path: Path) -> str:
+def read_config_text(path: Path | str) -> str:
+    raw_text = os.fspath(path)
+    if "\x00" in raw_text:
+        raise ConfigError("config path must not contain NUL bytes")
+    path_obj = Path(raw_text) if not isinstance(path, Path) else path
     try:
-        return path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ConfigError(f"could not read {path}: {exc.strerror or exc}") from exc
+        return path_obj.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+        raise ConfigError(f"could not read {raw_text}: {detail}") from exc
 
 
-def parse_toml_text(path: Path, text: str) -> dict[str, Any]:
+def parse_toml_text(path: Path | str, text: str) -> dict[str, Any]:
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"could not parse {path}: {exc}") from exc
 
 
-def load_toml(path: Path) -> dict[str, Any]:
+def load_toml(path: Path | str) -> dict[str, Any]:
     return parse_toml_text(path, read_config_text(path))
 
 
-def load_layers(paths: Iterable[Path], *, source_snapshots: dict[Path, str] | None = None) -> list[Layer]:
+def load_layers(
+    paths: Iterable[Path | str],
+    *,
+    source_snapshots: dict[Path, str] | None = None,
+    text_overrides_by_index: dict[int, str] | None = None,
+) -> list[Layer]:
     ordered_paths = list(paths)
     layers: list[Layer] = []
-    for index, path in enumerate(ordered_paths):
-        if source_snapshots is None:
-            document = load_toml(path)
-        else:
+    for index, raw_path in enumerate(ordered_paths):
+        raw_text = os.fspath(raw_path)
+        if "\x00" in raw_text:
+            raise ConfigError("config path must not contain NUL bytes")
+        path = raw_path if isinstance(raw_path, Path) else Path(raw_text)
+        if text_overrides_by_index is not None and index in text_overrides_by_index:
+            text = text_overrides_by_index[index]
+            document = parse_toml_text(path, text)
+        elif source_snapshots is not None:
             text = read_config_text(path)
             source_snapshots[path.resolve()] = text
             document = parse_toml_text(path, text)
+        else:
+            document = load_toml(path)
         root_metadata = document.get("agent_equipment_config", {})
         if not isinstance(root_metadata, dict):
             raise ConfigError(f"{path}: agent_equipment_config must be a table")
@@ -3326,20 +3973,39 @@ def authoring_source_identity(layer: Layer | None) -> dict[str, Any] | None:
     }
 
 
-def find_layer_by_path(layers: list[Layer], source_target: Path) -> Layer | None:
+def find_layer_by_path(layers: list[Layer], source_target: Path | str) -> Layer | None:
+    target_path = Path(source_target) if not isinstance(source_target, Path) else source_target
+    for layer in layers:
+        if Path(layer.path) == target_path:
+            return layer
     try:
-        requested = source_target.resolve()
-    except OSError:
-        requested = source_target.absolute()
+        requested = target_path.resolve()
+    except (OSError, ValueError):
+        try:
+            requested = target_path.absolute()
+        except (OSError, ValueError):
+            return None
     for layer in layers:
         path = Path(layer.path)
         try:
             if path.resolve() == requested:
                 return layer
-        except OSError:
-            if path.absolute() == requested:
-                return layer
+        except (OSError, ValueError):
+            try:
+                if path.absolute() == requested:
+                    return layer
+            except (OSError, ValueError):
+                continue
     return None
+
+
+AUTHORING_COMMITTED_POLICY_LAYER_NAMES = frozenset(
+    {
+        "organization or tracker policy",
+        "repository policy",
+        "project or issue-set policy",
+    }
+)
 
 
 def authoring_authority_evidence(
@@ -3347,6 +4013,7 @@ def authoring_authority_evidence(
     *,
     plan_authority: str | None,
     target_layer: Layer | None,
+    allow_configured: bool = True,
 ) -> dict[str, Any]:
     if plan_authority == "operator":
         return {
@@ -3354,9 +4021,20 @@ def authoring_authority_evidence(
             "source": "operator",
             "authority": "operator",
         }
-    if target_layer is not None:
+    if allow_configured and target_layer is not None and target_layer.category in AUTHORING_TARGET_CATEGORIES:
         for layer in layers:
             if not layer.trusted:
+                continue
+            if layer.category == "committed durable config":
+                if layer.name not in AUTHORING_COMMITTED_POLICY_LAYER_NAMES:
+                    continue
+            elif (
+                layer.category == "local-only operator config"
+                and target_layer.category == "local-only operator config"
+            ):
+                if layer.name != "user/operator local overrides":
+                    continue
+            else:
                 continue
             if layer.precedence > target_layer.precedence:
                 continue
@@ -3667,7 +4345,7 @@ def authoring_plan_artifact(
     *,
     operation: str,
     plan_kind: str,
-    source_target: Path,
+    source_target: Path | str,
     source_category: str | None,
     source_identity: dict[str, Any] | None,
     precondition_fingerprint: str | None,
@@ -3678,12 +4356,13 @@ def authoring_plan_artifact(
     refusal_codes: list[str],
     rationale: str | None,
 ) -> dict[str, Any]:
+    source_target_text = source_target.as_posix() if isinstance(source_target, Path) else source_target
     return {
         "schema": AUTHORING_PLAN_SCHEMA,
         "operation": operation,
         "plan_surface": "reviewed-plan",
         "plan_kind": plan_kind,
-        "source_target": source_target.as_posix(),
+        "source_target": source_target_text,
         "source_category": source_category,
         "source_identity": source_identity,
         "precondition_fingerprint": precondition_fingerprint,
@@ -3693,7 +4372,7 @@ def authoring_plan_artifact(
         "virtual_post_change_effective_config": virtual_effective,
         "audit_preview": authoring_audit_preview(
             plan_kind=plan_kind,
-            source_target=source_target.as_posix(),
+            source_target=source_target_text,
             source_category=source_category,
             refusal_codes=refusal_codes,
         ),
@@ -3707,21 +4386,40 @@ def config_patch_plan(
     layer_paths: list[Path],
     fragments: list[SchemaFragment],
     *,
-    source_target: Path,
+    source_target: Path | str,
     changes: list[dict[str, Any]],
     plan_authority: str | None = None,
     requested_behavior: str = "mutation",
     rationale: str | None = None,
+    allowed_root: Path | None = None,
+    forbidden_write_roots: Iterable[Path] = (),
+    expected_root_identity: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     fragments = validate_registered_fragments(fragments)
+    if expected_root_identity is not None:
+        _raw_root_abs, canonical_root = resolve_allowed_write_root(allowed_root)
+        with open_pinned_write_root(
+            canonical_root,
+            expected_root_identity=expected_root_identity,
+        ):
+            pass
     source_snapshots: dict[Path, str] = {}
     layers = load_layers(layer_paths, source_snapshots=source_snapshots)
-    target_layer = find_layer_by_path(layers, source_target)
+    validated_target, _resolved_root, target_error = validate_write_target(
+        source_target,
+        allowed_root=allowed_root,
+        forbidden_write_roots=forbidden_write_roots,
+        expected_root_identity=expected_root_identity,
+    )
+    target_layer = None if target_error is not None or validated_target is None else find_layer_by_path(layers, validated_target)
     current_effective = effective_config_from_layers(layers, fragments, requested_behavior=requested_behavior)
     change_codes = authoring_change_refusal_codes(changes, fragments=fragments)
     path_errors = authoring_change_path_errors(changes, fragments)
     value_errors = authoring_change_value_errors(changes, fragments)
     refusal_codes: list[str] = [*change_codes]
+    if target_error is not None:
+        refusal_codes.append("ownership_boundary_violation")
+        path_errors = [*path_errors, {"path": "source_target", "detail": target_error}]
     if target_layer is None:
         refusal_codes.append("source_changed")
         authority_evidence = authoring_authority_evidence(layers, plan_authority=plan_authority, target_layer=None)
@@ -3734,7 +4432,7 @@ def config_patch_plan(
             projection_status="blocked",
             path_errors=path_errors,
             value_errors=value_errors,
-            blocking_change_codes=change_codes,
+            blocking_change_codes=[*change_codes, *(["ownership_boundary_violation"] if target_error is not None else [])],
         )
         refusal_codes = ordered_refusal_codes(refusal_codes)
         return authoring_plan_artifact(
@@ -3760,7 +4458,10 @@ def config_patch_plan(
         refusal_codes.append("missing_authority")
     if path_errors or value_errors:
         refusal_codes.append("validation_failed")
-    can_project = not any(code in refusal_codes for code in ("non_deterministic_plan", "secret_boundary_violation"))
+    can_project = not any(
+        code in refusal_codes
+        for code in ("non_deterministic_plan", "secret_boundary_violation", "ownership_boundary_violation")
+    )
     planned_source_diagnostics: list[Diagnostic] = []
     if can_project:
         projected_target_layer = projected_layer(target_layer, changes)
@@ -3780,7 +4481,7 @@ def config_patch_plan(
         projection_status=projection_status,
         path_errors=path_errors,
         value_errors=value_errors,
-        blocking_change_codes=change_codes,
+        blocking_change_codes=[*change_codes, *(["ownership_boundary_violation"] if target_error is not None else [])],
         planned_source_diagnostics=planned_source_diagnostics,
     )
     if projection_status == "projected":
@@ -3791,7 +4492,7 @@ def config_patch_plan(
     return authoring_plan_artifact(
         operation="config patch",
         plan_kind="patch-layer",
-        source_target=Path(target_layer.path),
+        source_target=source_target,
         source_category=target_layer.category,
         source_identity=authoring_source_identity(target_layer),
         precondition_fingerprint=source_fingerprint(snapshot) if snapshot is not None else None,
@@ -3830,14 +4531,14 @@ def create_layer_payload(
     }
 
 
-def layer_from_create_payload(destination: Path, payload: dict[str, Any], source_order: int) -> Layer:
+def layer_from_create_payload(destination: Path | str, payload: dict[str, Any], source_order: int) -> Layer:
     root_metadata = payload["agent_equipment_config"]
     layer_metadata = root_metadata["layer"]
     data = {key: value for key, value in payload.items() if key != "agent_equipment_config"}
     return Layer(
         name=layer_metadata["name"],
         category=layer_metadata["category"],
-        path=destination.as_posix(),
+        path=destination.as_posix() if isinstance(destination, Path) else destination,
         precedence=LAYER_PRECEDENCE.index(layer_metadata["name"]),
         source_order=source_order,
         data=data,
@@ -3850,93 +4551,143 @@ def create_layer_plan(
     layer_paths: list[Path],
     fragments: list[SchemaFragment],
     *,
-    destination: Path,
+    destination: Path | str,
     layer_name: str,
     source_category: str,
     changes: list[dict[str, Any]],
     plan_authority: str | None = None,
     requested_behavior: str = "mutation",
     rationale: str | None = None,
+    allowed_root: Path | None = None,
+    forbidden_write_roots: Iterable[Path] = (),
+    expected_root_identity: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     fragments = validate_registered_fragments(fragments)
-    layers = load_layers(layer_paths)
-    change_codes = authoring_change_refusal_codes(changes, fragments=fragments)
-    path_errors = authoring_change_path_errors(changes, fragments)
-    value_errors = authoring_change_value_errors(changes, fragments)
-    refusal_codes: list[str] = [*change_codes]
-    if destination.exists():
-        refusal_codes.append("source_changed")
-    if source_category not in AUTHORING_TARGET_CATEGORIES:
-        refusal_codes.append("source_category_ineligible")
-    if path_errors or value_errors:
-        refusal_codes.append("validation_failed")
-    create_payload = create_layer_payload(layer_name, source_category, fragments, changes)
-    public_create_payload = create_layer_payload(layer_name, source_category, fragments, changes, redact=True)
-    planned_layer = layer_from_create_payload(destination, create_payload, len(layers))
-    planned_source_diagnostics = layer_validation_diagnostics(
-        planned_layer,
-        fragments,
-        requested_behavior=requested_behavior,
-    )
-    authority_evidence = authoring_authority_evidence(layers, plan_authority=plan_authority, target_layer=planned_layer)
-    if authority_evidence["status"] != "accepted":
-        refusal_codes.append("missing_authority")
-    source_blocking_codes = {"source_changed", "source_category_ineligible", "non_deterministic_plan", "secret_boundary_violation"}
-    if not any(code in refusal_codes for code in source_blocking_codes):
-        virtual_effective = effective_config_from_layers([*layers, planned_layer], fragments, requested_behavior=requested_behavior)
-        projection_status = "projected"
-    else:
-        virtual_effective = effective_config_from_layers(layers, fragments, requested_behavior=requested_behavior)
-        projection_status = "blocked"
-    validation_result = validation_result_from_effective(
-        virtual_effective,
-        projection_status=projection_status,
-        path_errors=path_errors,
-        value_errors=value_errors,
-        blocking_change_codes=change_codes,
-        planned_source_diagnostics=planned_source_diagnostics,
-    )
-    if projection_status == "projected":
-        refusal_codes.extend(authoring_effective_refusal_codes(virtual_effective))
-    refusal_codes.extend(authoring_layer_refusal_codes(planned_source_diagnostics))
-    refusal_codes = ordered_refusal_codes(refusal_codes)
-    absent_or_fingerprint = "absent"
-    if destination.exists():
+    with contextlib.ExitStack() as stack:
+        root_fd: int | None = None
         try:
-            absent_or_fingerprint = source_fingerprint(destination.read_text(encoding="utf-8"))
-        except OSError:
-            absent_or_fingerprint = "unreadable"
-    return authoring_plan_artifact(
-        operation="create-layer",
-        plan_kind="create-layer",
-        source_target=destination,
-        source_category=source_category,
-        source_identity=authoring_source_identity(planned_layer),
-        precondition_fingerprint=absent_or_fingerprint,
-        change_payload={
-            "type": "create",
-            "create_payload": public_create_payload,
-            "changes": authoring_change_diff(
-                Layer(
-                    name=layer_name,
-                    category=source_category,
-                    path=destination.as_posix(),
-                    precedence=LAYER_PRECEDENCE.index(layer_name),
-                    source_order=len(layers),
-                    data={},
-                    metadata=create_payload["agent_equipment_config"],
-                    trusted=True,
+            raw_root_abs, canonical_root = resolve_allowed_write_root(allowed_root)
+            root_fd = stack.enter_context(
+                open_pinned_write_root(
+                    canonical_root,
+                    expected_root_identity=expected_root_identity,
+                )
+            )
+        except ConfigError as exc:
+            if expected_root_identity is not None:
+                raise
+            validated_target, resolved_root, target_error = None, None, str(exc)
+        else:
+            validated_target, resolved_root, target_error = validate_write_target_under_root_fd(
+                destination,
+                raw_root_abs=raw_root_abs,
+                resolved_root=canonical_root,
+                root_fd=root_fd,
+                forbidden_write_roots=forbidden_write_roots,
+            )
+        layers = load_layers(layer_paths)
+        target_exists = False
+        if target_error is None and validated_target is not None and resolved_root is not None and root_fd is not None:
+            try:
+                target_exists = lstat_target_under_root_fd(validated_target, resolved_root, root_fd) is not None
+            except ConfigError as exc:
+                target_error = str(exc)
+            except OSError:
+                target_exists = True
+        change_codes = authoring_change_refusal_codes(changes, fragments=fragments)
+        path_errors = authoring_change_path_errors(changes, fragments)
+        value_errors = authoring_change_value_errors(changes, fragments)
+        refusal_codes: list[str] = [*change_codes]
+        if target_error is not None:
+            refusal_codes.append("ownership_boundary_violation")
+            path_errors = [*path_errors, {"path": "destination", "detail": target_error}]
+        elif target_exists:
+            refusal_codes.append("source_changed")
+        if source_category not in AUTHORING_TARGET_CATEGORIES:
+            refusal_codes.append("source_category_ineligible")
+        if path_errors or value_errors:
+            refusal_codes.append("validation_failed")
+        create_payload = create_layer_payload(layer_name, source_category, fragments, changes)
+        public_create_payload = create_layer_payload(layer_name, source_category, fragments, changes, redact=True)
+        planned_layer = layer_from_create_payload(destination, create_payload, len(layers))
+        planned_source_diagnostics = layer_validation_diagnostics(
+            planned_layer,
+            fragments,
+            requested_behavior=requested_behavior,
+        )
+        authority_evidence = authoring_authority_evidence(layers, plan_authority=plan_authority, target_layer=planned_layer)
+        if authority_evidence["status"] != "accepted":
+            refusal_codes.append("missing_authority")
+        source_blocking_codes = {
+            "source_changed",
+            "source_category_ineligible",
+            "non_deterministic_plan",
+            "secret_boundary_violation",
+            "ownership_boundary_violation",
+        }
+        if not any(code in refusal_codes for code in source_blocking_codes):
+            virtual_effective = effective_config_from_layers([*layers, planned_layer], fragments, requested_behavior=requested_behavior)
+            projection_status = "projected"
+        else:
+            virtual_effective = effective_config_from_layers(layers, fragments, requested_behavior=requested_behavior)
+            projection_status = "blocked"
+        validation_result = validation_result_from_effective(
+            virtual_effective,
+            projection_status=projection_status,
+            path_errors=path_errors,
+            value_errors=value_errors,
+            blocking_change_codes=[*change_codes, *(["ownership_boundary_violation"] if target_error is not None else [])],
+            planned_source_diagnostics=planned_source_diagnostics,
+        )
+        if projection_status == "projected":
+            refusal_codes.extend(authoring_effective_refusal_codes(virtual_effective))
+        refusal_codes.extend(authoring_layer_refusal_codes(planned_source_diagnostics))
+        refusal_codes = ordered_refusal_codes(refusal_codes)
+        absent_or_fingerprint: str | None = "absent"
+        if target_error is not None:
+            absent_or_fingerprint = None
+        elif validated_target is not None and resolved_root is not None and root_fd is not None and target_exists:
+            try:
+                absent_or_fingerprint = source_fingerprint(
+                    read_regular_text_no_follow(
+                        validated_target,
+                        validated_root=resolved_root,
+                        root_fd=root_fd,
+                    )
+                )
+            except (ConfigError, OSError, UnicodeDecodeError):
+                absent_or_fingerprint = "unreadable"
+        return authoring_plan_artifact(
+            operation="create-layer",
+            plan_kind="create-layer",
+            source_target=destination,
+            source_category=source_category,
+            source_identity=authoring_source_identity(planned_layer),
+            precondition_fingerprint=absent_or_fingerprint,
+            change_payload={
+                "type": "create",
+                "create_payload": public_create_payload,
+                "changes": authoring_change_diff(
+                    Layer(
+                        name=layer_name,
+                        category=source_category,
+                        path=destination.as_posix() if isinstance(destination, Path) else destination,
+                        precedence=LAYER_PRECEDENCE.index(layer_name),
+                        source_order=len(layers),
+                        data={},
+                        metadata=create_payload["agent_equipment_config"],
+                        trusted=True,
+                    ),
+                    changes,
+                    fragments=fragments,
                 ),
-                changes,
-                fragments=fragments,
-            ),
-        },
-        authority_evidence=authority_evidence,
-        validation_result=validation_result,
-        virtual_effective=virtual_effective_with_status(virtual_effective, projection_status),
-        refusal_codes=refusal_codes,
-        rationale=rationale,
-    )
+            },
+            authority_evidence=authority_evidence,
+            validation_result=validation_result,
+            virtual_effective=virtual_effective_with_status(virtual_effective, projection_status),
+            refusal_codes=refusal_codes,
+            rationale=rationale,
+        )
 
 
 def read_authoring_plan(path: str, *, stdin: TextIO | None = None) -> dict[str, Any]:
@@ -3948,10 +4699,15 @@ def read_authoring_plan(path: str, *, stdin: TextIO | None = None) -> dict[str, 
 
 
 def path_matches(left: Path, right: Path) -> bool:
+    if left == right:
+        return True
     try:
         return left.resolve() == right.resolve()
-    except OSError:
-        return left.absolute() == right.absolute()
+    except (OSError, ValueError):
+        try:
+            return left.absolute() == right.absolute()
+        except (OSError, ValueError):
+            return False
 
 
 def append_missing_layer_path(layer_paths: list[Path], target: Path) -> list[Path]:
@@ -4145,7 +4901,12 @@ def authoring_apply_result(
     }
 
 
-def source_identity_mismatch(expected: Any, actual: dict[str, Any] | None) -> bool:
+def source_identity_mismatch(
+    expected: Any,
+    actual: dict[str, Any] | None,
+    *,
+    path_verified: bool = False,
+) -> bool:
     if not isinstance(expected, dict) or actual is None:
         return True
     for key in ("name", "category", "trusted", "precedence", "source_order"):
@@ -4153,16 +4914,27 @@ def source_identity_mismatch(expected: Any, actual: dict[str, Any] | None) -> bo
             return True
     if not isinstance(expected.get("path"), str) or not isinstance(actual.get("path"), str):
         return True
+    if path_verified:
+        return False
     if not path_matches(Path(expected["path"]), Path(actual["path"])):
         return True
     return False
 
 
-def source_metadata_mismatch(plan: dict[str, Any], layer: Layer | None) -> bool:
+def source_metadata_mismatch(
+    plan: dict[str, Any],
+    layer: Layer | None,
+    *,
+    path_verified: bool = False,
+) -> bool:
     if layer is None:
         return True
     return (
-        source_identity_mismatch(plan.get("source_identity"), authoring_source_identity(layer))
+        source_identity_mismatch(
+            plan.get("source_identity"),
+            authoring_source_identity(layer),
+            path_verified=path_verified,
+        )
         or plan.get("source_category") != layer.category
     )
 
@@ -4203,6 +4975,9 @@ def config_apply_plan(
     fragments: list[SchemaFragment],
     *,
     apply_authority: str | None = None,
+    allowed_root: Path | None = None,
+    forbidden_write_roots: Iterable[Path] = (),
+    expected_root_identity: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     schema_errors = authoring_plan_schema_errors(plan)
     plan_kind = plan.get("plan_kind")
@@ -4215,32 +4990,114 @@ def config_apply_plan(
     schema_errors = [*schema_errors, *fragment_errors]
     if not fragments:
         schema_errors.append({"path": "change_payload", "detail": "no implemented schema fragment selected"})
-    source_target = Path(str(plan.get("source_target")))
+    raw_source_target = plan.get("source_target")
     plan_codes = authoring_plan_refusal_codes(plan)
     if plan.get("validation_result", {}).get("passed") is not True:
         plan_codes.append("validation_failed")
     if plan.get("authority_evidence", {}).get("status") != "accepted":
         plan_codes.append("missing_authority")
 
-    if plan_kind == "patch-layer":
-        return config_apply_patch_layer_plan(
+    with contextlib.ExitStack() as stack:
+        root_fd: int | None = None
+        try:
+            raw_root_abs, canonical_root = resolve_allowed_write_root(allowed_root)
+            root_fd = stack.enter_context(
+                open_pinned_write_root(
+                    canonical_root,
+                    expected_root_identity=expected_root_identity,
+                )
+            )
+        except ConfigError as exc:
+            validated_target, resolved_root, target_error = None, None, str(exc)
+        else:
+            validated_target, resolved_root, target_error = validate_write_target_under_root_fd(
+                raw_source_target if isinstance(raw_source_target, str) else "",
+                raw_root_abs=raw_root_abs,
+                resolved_root=canonical_root,
+                root_fd=root_fd,
+                forbidden_write_roots=forbidden_write_roots,
+            )
+        if target_error is not None or validated_target is None or resolved_root is None or root_fd is None:
+            target_field = "source_target" if plan_kind == "patch-layer" else "destination"
+            refusal_codes = ordered_refusal_codes(
+                [*plan_codes, "ownership_boundary_violation", "validation_failed", "partial_write_blocked"]
+            )
+            authority_evidence = authoring_authority_evidence(
+                [],
+                plan_authority=apply_authority,
+                target_layer=None,
+                allow_configured=False,
+            )
+            if authority_evidence["status"] != "accepted":
+                refusal_codes = ordered_refusal_codes([*refusal_codes, "missing_authority"])
+            validation_result = validation_result_from_effective(
+                {},
+                projection_status="blocked",
+                path_errors=[*schema_errors, {"path": target_field, "detail": target_error or "write target is invalid"}],
+                blocking_change_codes=[*plan_codes, "ownership_boundary_violation"],
+            )
+            return authoring_apply_result(
+                plan,
+                result="refused",
+                refusal_codes=refusal_codes,
+                authority_evidence=authority_evidence,
+                validation_result=validation_result,
+                virtual_effective=None,
+                current_fingerprint=None,
+            )
+
+        classified_layers: list[tuple[Path, Path | None]] = []
+        for entry in layer_paths:
+            in_root_path, _entry_root, in_root_err = validate_write_target_under_root_fd(
+                entry,
+                raw_root_abs=raw_root_abs,
+                resolved_root=resolved_root,
+                root_fd=root_fd,
+                forbidden_write_roots=(),
+            )
+            classified_layers.append(
+                (entry, in_root_path if in_root_err is None and in_root_path is not None else None)
+            )
+        identity_path_verified = False
+        raw_identity = plan.get("source_identity")
+        if isinstance(raw_identity, dict) and isinstance(raw_identity.get("path"), str):
+            id_path, _id_root, id_err = validate_write_target_under_root_fd(
+                raw_identity["path"],
+                raw_root_abs=raw_root_abs,
+                resolved_root=resolved_root,
+                root_fd=root_fd,
+                forbidden_write_roots=(),
+            )
+            if id_err is None and id_path == validated_target:
+                identity_path_verified = True
+
+        if plan_kind == "patch-layer":
+            return config_apply_patch_layer_plan(
+                plan,
+                layer_paths,
+                fragments,
+                source_target=validated_target,
+                resolved_root=resolved_root,
+                root_fd=root_fd,
+                classified_layers=classified_layers,
+                identity_path_verified=identity_path_verified,
+                schema_errors=schema_errors,
+                plan_codes=plan_codes,
+                apply_authority=apply_authority,
+            )
+        return config_apply_create_layer_plan(
             plan,
             layer_paths,
             fragments,
-            source_target=source_target,
+            destination=validated_target,
+            resolved_root=resolved_root,
+            root_fd=root_fd,
+            classified_layers=classified_layers,
+            identity_path_verified=identity_path_verified,
             schema_errors=schema_errors,
             plan_codes=plan_codes,
             apply_authority=apply_authority,
         )
-    return config_apply_create_layer_plan(
-        plan,
-        layer_paths,
-        fragments,
-        destination=source_target,
-        schema_errors=schema_errors,
-        plan_codes=plan_codes,
-        apply_authority=apply_authority,
-    )
 
 
 def config_apply_patch_layer_plan(
@@ -4249,24 +5106,56 @@ def config_apply_patch_layer_plan(
     fragments: list[SchemaFragment],
     *,
     source_target: Path,
+    resolved_root: Path,
+    root_fd: int,
+    classified_layers: list[tuple[Path, Path | None]],
+    identity_path_verified: bool,
     schema_errors: list[dict[str, Any]],
     plan_codes: list[str],
     apply_authority: str | None,
 ) -> dict[str, Any]:
+    _ = layer_paths
     current_text: str | None = None
     current_fingerprint: str | None = None
     try:
-        current_text = source_target.read_text(encoding="utf-8")
+        current_text = read_regular_text_no_follow(source_target, validated_root=resolved_root, root_fd=root_fd)
         current_fingerprint = source_fingerprint(current_text)
-    except OSError:
+    except (ConfigError, OSError, UnicodeDecodeError):
         plan_codes.append("source_changed")
     if current_fingerprint != plan.get("precondition_fingerprint"):
         plan_codes.append("source_changed")
-    all_layer_paths = append_missing_layer_path(layer_paths, source_target)
+    all_layer_paths: list[Path] = []
+    text_overrides_by_index: dict[int, str] = {}
+    target_slot_present = False
     try:
-        layers = load_layers(all_layer_paths)
-        target_layer = find_layer_by_path(layers, source_target)
-    except ConfigError:
+        for entry, pinned_in_root in classified_layers:
+            if pinned_in_root == source_target:
+                target_slot_present = True
+                if current_text is not None:
+                    slot_index = len(all_layer_paths)
+                    all_layer_paths.append(source_target)
+                    text_overrides_by_index[slot_index] = current_text
+            elif pinned_in_root is not None:
+                slot_index = len(all_layer_paths)
+                all_layer_paths.append(pinned_in_root)
+                text_overrides_by_index[slot_index] = read_regular_text_no_follow(
+                    pinned_in_root,
+                    validated_root=resolved_root,
+                    root_fd=root_fd,
+                )
+            else:
+                all_layer_paths.append(entry)
+        if not target_slot_present and current_text is not None:
+            slot_index = len(all_layer_paths)
+            all_layer_paths.append(source_target)
+            text_overrides_by_index[slot_index] = current_text
+        layers = load_layers(all_layer_paths, text_overrides_by_index=text_overrides_by_index)
+        target_layer = (
+            next((layer for layer in layers if Path(layer.path) == source_target), None)
+            if current_text is not None
+            else None
+        )
+    except (ConfigError, OSError, UnicodeDecodeError):
         layers = []
         target_layer = None
         plan_codes.append("validation_failed")
@@ -4279,7 +5168,12 @@ def config_apply_patch_layer_plan(
     value_errors = authoring_change_value_errors(changes, fragments) if fragments else []
     if path_errors or value_errors:
         plan_codes.append("validation_failed")
-    authority_evidence = authoring_authority_evidence(layers, plan_authority=apply_authority, target_layer=target_layer)
+    authority_evidence = authoring_authority_evidence(
+        layers,
+        plan_authority=apply_authority,
+        target_layer=target_layer,
+        allow_configured=False,
+    )
     if target_layer is None:
         effective = effective_config_from_layers(layers, fragments, requested_behavior="mutation") if fragments else {}
         validation_result = validation_result_from_effective(
@@ -4323,7 +5217,11 @@ def config_apply_patch_layer_plan(
         virtual_effective=virtual_effective,
         source_category=target_layer.category,
         source_trusted=target_layer.trusted,
-        identity_mismatch=source_metadata_mismatch(plan, target_layer),
+        identity_mismatch=source_metadata_mismatch(
+            plan,
+            target_layer,
+            path_verified=identity_path_verified,
+        ),
     )
     refusal_codes.extend(authoring_layer_refusal_codes(planned_source_diagnostics))
     refusal_codes = ordered_refusal_codes(refusal_codes)
@@ -4350,6 +5248,9 @@ def config_apply_patch_layer_plan(
         validation_result=validation_result,
         virtual_effective=virtual_effective,
         current_fingerprint=current_fingerprint,
+        validated_root=resolved_root,
+        root_fd=root_fd,
+        create_only=False,
     )
 
 
@@ -4359,21 +5260,46 @@ def config_apply_create_layer_plan(
     fragments: list[SchemaFragment],
     *,
     destination: Path,
+    resolved_root: Path,
+    root_fd: int,
+    classified_layers: list[tuple[Path, Path | None]],
+    identity_path_verified: bool,
     schema_errors: list[dict[str, Any]],
     plan_codes: list[str],
     apply_authority: str | None,
 ) -> dict[str, Any]:
+    _ = layer_paths
     current_fingerprint = "absent"
-    if destination.exists():
-        try:
-            current_fingerprint = source_fingerprint(destination.read_text(encoding="utf-8"))
-        except OSError:
-            current_fingerprint = "unreadable"
+    try:
+        dest_stat = lstat_target_under_root_fd(destination, resolved_root, root_fd)
+    except (ConfigError, OSError):
+        current_fingerprint = "unreadable"
+    else:
+        if dest_stat is not None:
+            try:
+                current_fingerprint = source_fingerprint(
+                    read_regular_text_no_follow(destination, validated_root=resolved_root, root_fd=root_fd)
+                )
+            except (ConfigError, OSError, UnicodeDecodeError):
+                current_fingerprint = "unreadable"
     if current_fingerprint != plan.get("precondition_fingerprint"):
         plan_codes.append("source_changed")
+    all_layer_paths: list[Path] = []
+    text_overrides_by_index: dict[int, str] = {}
     try:
-        layers = load_layers(layer_paths)
-    except ConfigError:
+        for entry, pinned_in_root in classified_layers:
+            slot_index = len(all_layer_paths)
+            if pinned_in_root is not None:
+                all_layer_paths.append(pinned_in_root)
+                text_overrides_by_index[slot_index] = read_regular_text_no_follow(
+                    pinned_in_root,
+                    validated_root=resolved_root,
+                    root_fd=root_fd,
+                )
+            else:
+                all_layer_paths.append(entry)
+        layers = load_layers(all_layer_paths, text_overrides_by_index=text_overrides_by_index)
+    except (ConfigError, OSError, UnicodeDecodeError):
         layers = []
         plan_codes.append("validation_failed")
     payload = plan.get("change_payload", {})
@@ -4399,7 +5325,12 @@ def config_apply_create_layer_plan(
         schema_errors.append({"path": "change_payload.create_payload", "detail": "invalid layer metadata"})
         planned_layer = None
     change_codes = authoring_change_refusal_codes(changes, fragments=fragments) if changes else []
-    authority_evidence = authoring_authority_evidence(layers, plan_authority=apply_authority, target_layer=planned_layer)
+    authority_evidence = authoring_authority_evidence(
+        layers,
+        plan_authority=apply_authority,
+        target_layer=planned_layer,
+        allow_configured=False,
+    )
     if planned_layer is None:
         virtual_effective = effective_config_from_layers(layers, fragments, requested_behavior="mutation") if fragments else {}
         validation_result = validation_result_from_effective(
@@ -4438,7 +5369,11 @@ def config_apply_create_layer_plan(
         virtual_effective=virtual_effective,
         source_category=planned_layer.category,
         source_trusted=planned_layer.trusted,
-        identity_mismatch=source_metadata_mismatch(plan, planned_layer),
+        identity_mismatch=source_metadata_mismatch(
+            plan,
+            planned_layer,
+            path_verified=identity_path_verified,
+        ),
     )
     refusal_codes.extend(authoring_layer_refusal_codes(planned_source_diagnostics))
     refusal_codes = ordered_refusal_codes(refusal_codes)
@@ -4460,6 +5395,9 @@ def config_apply_create_layer_plan(
         validation_result=validation_result,
         virtual_effective=virtual_effective,
         current_fingerprint=current_fingerprint,
+        validated_root=resolved_root,
+        root_fd=root_fd,
+        create_only=True,
     )
 
 
@@ -4472,40 +5410,18 @@ def write_authoring_apply_result(
     validation_result: dict[str, Any],
     virtual_effective: dict[str, Any],
     current_fingerprint: str | None,
+    allowed_root: Path | None = None,
+    forbidden_write_roots: Iterable[Path] = (),
+    validated_root: Path | None = None,
+    root_fd: int | None = None,
+    create_only: bool = False,
 ) -> dict[str, Any]:
     plan_kind = plan.get("plan_kind") if isinstance(plan.get("plan_kind"), str) else None
     source_target = path.as_posix()
     source_category = plan.get("source_category") if isinstance(plan.get("source_category"), str) else None
-    latest_fingerprint = "absent"
-    try:
-        if path.exists():
-            latest_fingerprint = source_fingerprint(path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        failure = {
-            "source": source_target,
-            "reason": exc.strerror if exc.strerror else str(exc),
-        }
-        audit = authoring_apply_audit_record(
-            plan_kind=plan_kind,
-            source_target=source_target,
-            source_category=source_category,
-            authority_evidence=authority_evidence,
-            decision="write-failed",
-            result="write-failed",
-            refusal_codes=[],
-        )
-        return authoring_apply_result(
-            plan,
-            result="write-failed",
-            refusal_codes=[],
-            authority_evidence=authority_evidence,
-            validation_result=validation_result,
-            virtual_effective=virtual_effective,
-            current_fingerprint=current_fingerprint,
-            write_failures=[failure],
-            audit_records=[audit],
-        )
-    if current_fingerprint is not None and latest_fingerprint != current_fingerprint:
+    forbidden_roots = tuple(forbidden_write_roots)
+
+    def refused_apply(codes: list[str], *, fingerprint: str | None = current_fingerprint) -> dict[str, Any]:
         audit = authoring_apply_audit_record(
             plan_kind=plan_kind,
             source_target=source_target,
@@ -4513,21 +5429,20 @@ def write_authoring_apply_result(
             authority_evidence=authority_evidence,
             decision="refused",
             result="refused",
-            refusal_codes=["source_changed"],
+            refusal_codes=codes,
         )
         return authoring_apply_result(
             plan,
             result="refused",
-            refusal_codes=["source_changed"],
+            refusal_codes=codes,
             authority_evidence=authority_evidence,
             validation_result=validation_result,
             virtual_effective=virtual_effective,
-            current_fingerprint=latest_fingerprint,
+            current_fingerprint=fingerprint,
             audit_records=[audit],
         )
-    try:
-        atomic_write_text(path, text)
-    except OSError as exc:
+
+    def write_failed_apply(exc: OSError) -> dict[str, Any]:
         failure = {
             "source": source_target,
             "reason": exc.strerror if exc.strerror else str(exc),
@@ -4552,6 +5467,45 @@ def write_authoring_apply_result(
             write_failures=[failure],
             audit_records=[audit],
         )
+
+    latest_fingerprint = "absent"
+    try:
+        if root_fd is not None and validated_root is not None:
+            target_exists = lstat_target_under_root_fd(path, validated_root, root_fd) is not None
+        else:
+            target_exists = os.path.lexists(path)
+        if target_exists:
+            latest_fingerprint = source_fingerprint(
+                read_regular_text_no_follow(
+                    path,
+                    allowed_root=allowed_root,
+                    forbidden_write_roots=forbidden_roots,
+                    validated_root=validated_root,
+                    root_fd=root_fd,
+                )
+            )
+    except ConfigError:
+        return refused_apply(["ownership_boundary_violation", "partial_write_blocked"])
+    except OSError as exc:
+        return write_failed_apply(exc)
+    if current_fingerprint is not None and latest_fingerprint != current_fingerprint:
+        return refused_apply(["source_changed"], fingerprint=latest_fingerprint)
+    try:
+        atomic_write_text(
+            path,
+            text,
+            allowed_root=allowed_root,
+            forbidden_write_roots=forbidden_roots,
+            create_only=create_only,
+            validated_root=validated_root,
+            root_fd=root_fd,
+        )
+    except FileExistsError:
+        return refused_apply(["source_changed"])
+    except ConfigError:
+        return refused_apply(["ownership_boundary_violation", "partial_write_blocked"])
+    except OSError as exc:
+        return write_failed_apply(exc)
     mutation_record = authoring_apply_audit_record(
         plan_kind=plan_kind,
         source_target=source_target,
@@ -4973,6 +5927,7 @@ def mcp_tool_definitions() -> list[dict[str, Any]]:
                 "safety status blocking",
                 "planned-source validation failure",
                 "secret-boundary violation",
+                "ownership-boundary violation",
                 "provider mutation attempt",
                 "non-deterministic duplicate paths",
                 "unsupported source categories",
@@ -4981,14 +5936,21 @@ def mcp_tool_definitions() -> list[dict[str, Any]]:
         mcp_tool_spec(
             "config.apply",
             title="Config Apply",
-            description="Apply a reviewed Agent Equipment Config authoring plan artifact after final mutation gates pass.",
+            description="Apply a reviewed Agent Equipment Config authoring plan artifact after caller intent, operator confirmation, target containment, and policy-layer gates pass.",
             cli_operation="config apply",
             input_schema={
                 "type": "object",
                 "$defs": {"authoringPlanArtifact": mcp_authoring_plan_schema()},
                 "properties": {
                     "plan": {"$ref": "#/$defs/authoringPlanArtifact"},
-                    "apply_authority": {"type": "string", "enum": ["operator"]},
+                    "apply_authority": {
+                        "type": "string",
+                        "enum": ["operator"],
+                        "description": "Caller intent marker for local Config writes; actual write authorization comes from operator confirmation (such as the guard hook ask prompt) or direct CLI operator execution.",
+                    },
+                    "layer_paths": mcp_array_schema(
+                        "Optional explicit authored TOML layer paths evaluated alongside the target so Policy Authority locks in other layers are enforced when supplied at apply time."
+                    ),
                     "fragment_paths": mcp_fragment_paths_schema(min_items=0),
                 },
                 "required": ["plan", "apply_authority"],
@@ -4996,7 +5958,7 @@ def mcp_tool_definitions() -> list[dict[str, Any]]:
             },
             output_schema=mcp_authoring_apply_output_schema(),
             read_write_classification="local write",
-            auth_source="per-call apply_authority",
+            auth_source="caller intent marker apply_authority plus operator confirmation",
             side_effects=["eligible local TOML source rewrite"],
             approval_requirements=["explicit operator or host approval before mutation-capable call"],
             failure_modes=[
@@ -5016,7 +5978,7 @@ def mcp_tool_definitions() -> list[dict[str, Any]]:
                 "partial_write_blocked",
                 "local filesystem write failure",
             ],
-            mutation_gate="reviewed plan artifact schema, implemented plan kind, eligible source category, trusted provenance, source ownership, per-call apply authority, matching precondition fingerprint, valid planned source shape, usable virtual post-change effective Config, secret-boundary validation, all-or-nothing refusal handling, atomic local write, and mutation audit emission",
+            mutation_gate="reviewed plan artifact schema, implemented plan kind, eligible source category, trusted provenance, write-target containment (.toml under operator-anchored root without symlinks), source ownership, caller intent marker apply_authority with operator confirmation, matching precondition fingerprint, valid planned source shape, usable virtual post-change effective Config across supplied layer_paths, secret-boundary validation, all-or-nothing refusal handling, atomic local write, and mutation audit emission",
             read_only=False,
             destructive=True,
             idempotent=False,
@@ -5116,7 +6078,7 @@ def mcp_tool_definitions() -> list[dict[str, Any]]:
         mcp_tool_spec(
             "migrate.config_apply",
             title="Migrate Config Apply",
-            description="Apply registered Config migrations to eligible local TOML sources with per-call authority and audit records.",
+            description="Apply registered Config migrations to eligible local TOML sources after caller intent, operator confirmation, target containment, and audit gates pass.",
             cli_operation="migrate config apply",
             input_schema={
                 "type": "object",
@@ -5127,7 +6089,7 @@ def mcp_tool_definitions() -> list[dict[str, Any]]:
                     "apply_authority": {
                         "type": "string",
                         "enum": ["operator"],
-                        "description": "Per-call authority to write eligible migration targets.",
+                        "description": "Caller intent marker for writing eligible migration targets; actual write authorization comes from operator confirmation (such as the guard hook ask prompt) or direct CLI operator execution.",
                     },
                 },
                 "required": ["layer_paths", "apply_authority"],
@@ -5135,9 +6097,9 @@ def mcp_tool_definitions() -> list[dict[str, Any]]:
                 "additionalProperties": False,
             },
             read_write_classification="local write",
-            auth_source="per-call apply_authority",
+            auth_source="caller intent marker apply_authority plus operator confirmation",
             side_effects=["eligible local TOML source rewrite"],
-            approval_requirements=["per-call apply_authority"],
+            approval_requirements=["explicit operator or host approval before mutation-capable call"],
             failure_modes=[
                 "input validation failure",
                 "config parse failure",
@@ -5147,7 +6109,7 @@ def mcp_tool_definitions() -> list[dict[str, Any]]:
                 "source precondition failure",
                 "partial local write failure",
             ],
-            mutation_gate="eligible source category, trusted provenance, usable projected Config, per-call apply_authority, and source precondition check",
+            mutation_gate="eligible source category, trusted provenance, write-target containment (.toml under operator-anchored root without symlinks), usable projected Config, caller intent marker apply_authority with operator confirmation, and source precondition check",
             read_only=False,
             destructive=True,
             idempotent=False,
@@ -5303,13 +6265,20 @@ def mcp_validate_arguments(tool: dict[str, Any], arguments: dict[str, Any]) -> N
     mcp_validate_schema_value(tool["inputSchema"], arguments, "arguments", tool_name=tool["name"])
 
 
-def mcp_path_list(arguments: dict[str, Any], key: str) -> list[Path]:
+def mcp_raw_path_list(arguments: dict[str, Any], key: str) -> list[str]:
     values = arguments.get(key, [])
     if values is None:
         values = []
     if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
         raise ConfigError(f"{key} must be a list of paths")
-    return [Path(value) for value in values]
+    for value in values:
+        if "\x00" in value:
+            raise ConfigError(f"{key} must not contain NUL bytes")
+    return list(values)
+
+
+def mcp_path_list(arguments: dict[str, Any], key: str) -> list[Path]:
+    return [Path(value) for value in mcp_raw_path_list(arguments, key)]
 
 
 def mcp_string_list(arguments: dict[str, Any], key: str) -> list[str]:
@@ -5340,8 +6309,8 @@ MCP_FRAGMENT_LOAD_ERROR = "schema fragment validation failed: invalid schema fra
 
 def mcp_fragments(arguments: dict[str, Any], *, required: bool = True) -> list[SchemaFragment]:
     names = mcp_string_list(arguments, "fragments")
-    fragment_paths = mcp_path_list(arguments, "fragment_paths")
-    if required and not names and not fragment_paths:
+    raw_fragment_paths = mcp_string_list(arguments, "fragment_paths")
+    if required and not names and not raw_fragment_paths:
         raise ConfigError("MCP Config tools require at least one schema fragment via fragments or fragment_paths")
     fragments: list[SchemaFragment] = []
     for name in names:
@@ -5349,9 +6318,11 @@ def mcp_fragments(arguments: dict[str, Any], *, required: bool = True) -> list[S
         if builder is None:
             raise ConfigError(f"unknown schema fragment {name!r}")
         fragments.append(builder())
-    for path in fragment_paths:
+    for raw_path in raw_fragment_paths:
         try:
-            fragments.append(load_schema_fragment(path))
+            if "\x00" in raw_path:
+                raise ConfigError("fragment_paths must not contain NUL bytes")
+            fragments.append(load_schema_fragment(Path(raw_path)))
         except (ConfigError, OSError, ValueError) as exc:
             raise ConfigError(MCP_FRAGMENT_LOAD_ERROR) from exc
     return validate_registered_fragments(fragments)
@@ -5446,7 +6417,15 @@ def mcp_error_result(tool_or_name: dict[str, Any] | str, message: str) -> dict[s
     }
 
 
-def call_mcp_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+def call_mcp_tool(
+    name: str,
+    arguments: dict[str, Any] | None = None,
+    *,
+    allowed_root: Path | None = None,
+    forbidden_write_roots: Iterable[Path] = (),
+    expected_root_identity: tuple[int, int] | None = None,
+    root_pin_error: str | None = None,
+) -> dict[str, Any]:
     tool = mcp_tool_definition_by_name().get(name)
     if tool is None:
         return mcp_error_result(name, f"unknown MCP Config tool {name!r}")
@@ -5455,6 +6434,13 @@ def call_mcp_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
     if not isinstance(arguments, dict):
         return mcp_error_result(tool, "arguments must be an object")
     try:
+        if root_pin_error is not None and name in {
+            "config.patch",
+            "config.create_layer",
+            "config.apply",
+            "migrate.config_apply",
+        }:
+            raise ConfigError(root_pin_error)
         mcp_validate_arguments(tool, arguments)
         if name == "config.resolve":
             payload = effective_config(
@@ -5474,24 +6460,30 @@ def call_mcp_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
             payload = config_patch_plan(
                 mcp_path_list(arguments, "layer_paths"),
                 mcp_fragments(arguments),
-                source_target=Path(str(arguments["source_target"])),
+                source_target=str(arguments["source_target"]),
                 changes=mcp_authoring_changes(arguments),
                 plan_authority=str(plan_authority) if isinstance(plan_authority, str) else None,
                 requested_behavior=mcp_requested_behavior(arguments, "mutation"),
                 rationale=arguments.get("rationale") if isinstance(arguments.get("rationale"), str) else None,
+                allowed_root=allowed_root,
+                forbidden_write_roots=forbidden_write_roots,
+                expected_root_identity=expected_root_identity,
             )
         elif name == "config.create_layer":
             plan_authority = arguments.get("plan_authority")
             payload = create_layer_plan(
                 mcp_path_list(arguments, "layer_paths"),
                 mcp_fragments(arguments),
-                destination=Path(str(arguments["destination"])),
+                destination=str(arguments["destination"]),
                 layer_name=str(arguments["layer_name"]),
                 source_category=str(arguments["source_category"]),
                 changes=mcp_authoring_changes(arguments),
                 plan_authority=str(plan_authority) if isinstance(plan_authority, str) else None,
                 requested_behavior=mcp_requested_behavior(arguments, "mutation"),
                 rationale=arguments.get("rationale") if isinstance(arguments.get("rationale"), str) else None,
+                allowed_root=allowed_root,
+                forbidden_write_roots=forbidden_write_roots,
+                expected_root_identity=expected_root_identity,
             )
         elif name == "config.apply":
             plan = arguments.get("plan")
@@ -5499,9 +6491,12 @@ def call_mcp_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
                 raise ConfigError("plan must be an authoring plan artifact object")
             payload = config_apply_plan(
                 plan,
-                [],
+                mcp_path_list(arguments, "layer_paths"),
                 mcp_fragments(arguments, required=False),
                 apply_authority=mcp_apply_authority(arguments),
+                allowed_root=allowed_root,
+                forbidden_write_roots=forbidden_write_roots,
+                expected_root_identity=expected_root_identity,
             )
         elif name == "config.validate":
             payload = config_validation_report(
@@ -5532,16 +6527,19 @@ def call_mcp_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
             )
         elif name == "migrate.config_preview":
             payload = migration_apply(
-                mcp_path_list(arguments, "layer_paths"),
+                mcp_raw_path_list(arguments, "layer_paths"),
                 mcp_fragments(arguments),
                 apply=False,
             )
         elif name == "migrate.config_apply":
             payload = migration_apply(
-                mcp_path_list(arguments, "layer_paths"),
+                mcp_raw_path_list(arguments, "layer_paths"),
                 mcp_fragments(arguments),
                 apply=True,
                 apply_authority=mcp_apply_authority(arguments),
+                allowed_root=allowed_root,
+                forbidden_write_roots=forbidden_write_roots,
+                expected_root_identity=expected_root_identity,
             )
         else:
             raise ConfigError(f"no dispatcher registered for MCP Config tool {name!r}")
@@ -5569,12 +6567,26 @@ def add_onboarding_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--revise-section", action="append", default=[])
 
 
+def add_allowed_root_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--allowed-root",
+        help="Explicit operator-anchored directory containing eligible .toml write targets (defaults to current working directory).",
+    )
+    parser.add_argument(
+        "--forbid-write-root",
+        action="append",
+        default=[],
+        help="Repeatable directory path where local Config writes are forbidden (for example, an installed plugin root).",
+    )
+
+
 def add_migration_arguments(parser: argparse.ArgumentParser, *, include_apply_flag: bool) -> None:
     parser.add_argument("--layer", action="append", default=[])
     add_schema_fragment_arguments(parser)
     if include_apply_flag:
         parser.add_argument("--apply", action="store_true")
     parser.add_argument("--apply-authority", choices=["operator"])
+    add_allowed_root_argument(parser)
 
 
 def add_diff_arguments(parser: argparse.ArgumentParser) -> None:
@@ -5632,6 +6644,7 @@ def add_patch_arguments(parser: argparse.ArgumentParser) -> None:
     add_schema_fragment_arguments(parser)
     add_authoring_change_arguments(parser)
     add_authoring_plan_arguments(parser)
+    add_allowed_root_argument(parser)
 
 
 def add_create_layer_arguments(parser: argparse.ArgumentParser) -> None:
@@ -5642,6 +6655,7 @@ def add_create_layer_arguments(parser: argparse.ArgumentParser) -> None:
     add_schema_fragment_arguments(parser)
     add_authoring_change_arguments(parser)
     add_authoring_plan_arguments(parser)
+    add_allowed_root_argument(parser)
 
 
 def add_apply_arguments(parser: argparse.ArgumentParser) -> None:
@@ -5649,6 +6663,7 @@ def add_apply_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--layer", action="append", default=[])
     parser.add_argument("--apply-authority", choices=["operator"])
     add_schema_fragment_arguments(parser)
+    add_allowed_root_argument(parser)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -5733,6 +6748,19 @@ def run(
     try:
         operation = args.operation
         display_operation = args.display_operation
+        raw_allowed_root = getattr(args, "allowed_root", None)
+        if raw_allowed_root is not None:
+            if not raw_allowed_root.strip():
+                raise ConfigError("--allowed-root must be a non-empty directory path")
+            allowed_root: Path | None = Path(raw_allowed_root)
+        else:
+            allowed_root = None
+        raw_forbidden_roots = getattr(args, "forbid_write_root", [])
+        forbidden_write_roots: list[Path] = []
+        for raw_forbidden_root in raw_forbidden_roots:
+            if not isinstance(raw_forbidden_root, str) or not raw_forbidden_root.strip():
+                raise ConfigError("--forbid-write-root must be a non-empty directory path")
+            forbidden_write_roots.append(Path(raw_forbidden_root))
         if operation == "config_diff":
             before = json.loads(Path(args.before).read_text(encoding="utf-8"))
             after = json.loads(Path(args.after).read_text(encoding="utf-8"))
@@ -5745,24 +6773,28 @@ def run(
             payload = config_patch_plan(
                 [Path(path) for path in args.layer],
                 fragments,
-                source_target=Path(args.source_target),
+                source_target=args.source_target,
                 changes=parse_authoring_changes(args.changes),
                 plan_authority=args.plan_authority,
                 requested_behavior=args.requested_behavior,
                 rationale=args.rationale,
+                allowed_root=allowed_root,
+                forbidden_write_roots=forbidden_write_roots,
             )
         elif operation == "create_layer":
             fragments = cli_fragments(args, required=True, display_operation=display_operation)
             payload = create_layer_plan(
                 [Path(path) for path in args.layer],
                 fragments,
-                destination=Path(args.destination),
+                destination=args.destination,
                 layer_name=args.layer_name,
                 source_category=args.source_category,
                 changes=parse_authoring_changes(args.changes),
                 plan_authority=args.plan_authority,
                 requested_behavior=args.requested_behavior,
                 rationale=args.rationale,
+                allowed_root=allowed_root,
+                forbidden_write_roots=forbidden_write_roots,
             )
         elif operation == "config_apply":
             plan = read_authoring_plan(args.plan, stdin=stdin)
@@ -5772,6 +6804,8 @@ def run(
                 [Path(path) for path in args.layer],
                 fragments,
                 apply_authority=args.apply_authority,
+                allowed_root=allowed_root,
+                forbidden_write_roots=forbidden_write_roots,
             )
         else:
             fragments = cli_fragments(args, required=True, display_operation=display_operation)
@@ -5787,10 +6821,12 @@ def run(
                 )
             elif operation == "migrate_config":
                 payload = migration_apply(
-                    [Path(path) for path in args.layer],
+                    list(args.layer),
                     fragments,
                     apply=args.apply,
                     apply_authority=args.apply_authority,
+                    allowed_root=allowed_root,
+                    forbidden_write_roots=forbidden_write_roots,
                 )
             elif operation == "config_validate":
                 payload = config_validation_report(

@@ -92,8 +92,15 @@ or secret provider.
   authorization to the existing runtime and host approval controls.
 - MCP authoring parity keeps `config.propose`, `config.patch`, and
   `config.create_layer` read-only, and classifies `config.apply` as a local
-  write that requires per-call operator authority plus harness approval when
-  the MCP host supports approval friction.
+  write that requires the caller intent marker `apply_authority = "operator"`,
+  operator confirmation (such as Claude Code's guard hook `"ask"` prompt or
+  host approval friction; Codex's guard hook denies MCP local writes and routes
+  them to the direct bundled CLI), write-target containment (`.toml` under the
+  operator-anchored root with no `..` path segments, no symlink between the
+  root and the target, and atomic no-replace creation for `create-layer`, which
+  requires hard-link support in the destination filesystem; otherwise fails
+  without writing), and optional `layer_paths` evaluation so Policy Authority
+  locks in other layers are enforced when supplied at apply time.
 - General source edits must identify intent, target, source category,
   provenance, diff or create payload, authority, validation result,
   precondition fingerprint, virtual post-change effective Config,
@@ -173,16 +180,31 @@ projections, tools, or adapters, not to the core Config merge engine.
 
 - The parser, merge behavior, and consumer decision helper are limited to the
   tested portable runtime slice.
-- The Codex plugin guard hook consumes per-call `apply_authority` for Config
-  local-write MCP tools. No hook consumes the full runtime diagnostic model yet;
-  Issue Tracker Ops enforces only its adapter-owned GitHub API mutation
-  preflight.
+- The bundled plugin `PreToolUse` guard hook (`hooks/hooks.json` with
+  `--host claude-code` for Claude Code, `.codex-plugin/hooks.json` with
+  `--host codex` for Codex, and `hooks/config_write_guard.py`) gates bare and
+  Claude Code plugin-scoped Config local-write MCP tools: on Claude Code it
+  fails closed with `"deny"` on invalid input, boundary whitespace,
+  `migrate.config_apply` calls exceeding the 8-layer (`LAYER_PRECEDENCE`) MCP
+  guard limit, or missing `apply_authority = "operator"`, and returns `"ask"`
+  when valid so Claude Code prompts the operator for confirmation; on Codex
+  (and any unidentified host) it denies MCP local writes and routes operators
+  to the direct bundled CLI. No hook consumes the full runtime diagnostic model
+  yet, Antigravity and Pi do not claim `PreToolUse` hook enforcement, and Issue
+  Tracker Ops enforces only its adapter-owned GitHub API mutation preflight.
+- Local Claude Code verification passed (`claude plugin validate --strict`,
+  standalone non-Agentworks MCP launch at `0.2.0`, external schema fragment
+  resolution, and `PreToolUse` guard hook); signed-in model/API tests, GitHub
+  install/update until merged, macOS/Windows/cloud, and account-backed Codex
+  live review (tracked in `#229`) remain untested/deferred. Live user-home
+  harness installations require separate operator confirmation, Antigravity and
+  Pi lack dedicated Vanilla Harness Capability Profiles, and portable root
+  `plugin.json` is deferred alongside Codex Agent-Plugins alignment and `#218`
+  (which also owns external dependency and upgrade authority).
 - No provider-specific secret resolver exists yet.
 - No general source patch or revision writer exists yet.
 - Onboarding output is deterministic JSON; no interactive harness projection
   consumes it yet.
-- No harness projection has been verified against current harness versions for
-  this equipment.
 
 ## Security decision
 
